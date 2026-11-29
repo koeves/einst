@@ -1894,7 +1894,10 @@ fn layer_wave_zoom_bar() {
     assert!(tagged(&ed.app.root, "AutoZoomGroup", &mut group));
     group.push(2);
     ed.handle(&UiEvent::Clicked { path: group.clone(), name: String::new(), id: 0, on: true });
-    assert!((ed.inspector.view.1 - 0.01).abs() < 1e-4, "start-marker zoom: {:?}", ed.inspector.view);
+    // 1 % of the file, as a fraction of the display span (longer than the
+    // file when an envelope runs past it).
+    let (frames, span) = ed.inspector.layer_span(&ed.model).unwrap();
+    assert!((ed.inspector.view.1 - 0.01 * frames as f32 / span).abs() < 1e-4, "start-marker zoom: {:?}", ed.inspector.view);
     // Back to no auto zoom (the option is restored).
     *group.last_mut().unwrap() = 0;
     ed.handle(&UiEvent::Clicked { path: group, name: String::new(), id: 0, on: true });
