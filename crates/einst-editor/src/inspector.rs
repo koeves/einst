@@ -474,8 +474,9 @@ impl Inspector {
                 let (p, l) = (model.pad[e], model.layer[e]);
                 let (_, frames) = self.layer_frames(model)?;
                 let m = wave_markers(model, e, p, l, frames);
+                let span = self.span(model, frames, self.layer_rate(model)?);
                 let (v0, vl) = self.view;
-                let to_x = |f: u32| ((f as f32 / frames.max(1) as f32) - v0) / vl * w;
+                let to_x = |f: u32| ((f as f32 / span) - v0) / vl * w;
                 let mut cands = vec![m.start, m.end];
                 if m.looping {
                     cands.extend([m.loop_start, m.loop_end]);
@@ -502,8 +503,9 @@ impl Inspector {
         let frames = pk.frames as u32;
         let (v0, vl) = self.view;
         let m = wave_markers(model, e, p, l, frames);
+        let span = self.span(model, frames, pk.rate);
         let h = c.rect.h as f32 - crate::timeline::WAVE_TOP;
-        let geo = EnvGeo { w, y0: crate::timeline::WAVE_TOP, h, v0, vl, frames: frames as f32, rate: pk.rate, start: m.start, end: m.end };
+        let geo = EnvGeo { w, y0: crate::timeline::WAVE_TOP, h, v0, vl, span, rate: pk.rate, start: m.start, end: m.end };
         if let Some((amp, k)) = env_hit(model, e, p, l, self.env_visible, &geo, x, y) {
             let v = |i: usize| model.layer_param(e, p, l, env_param(amp, i));
             let secs = |i: usize, max: f32| v(i).powi(4) * max;
@@ -526,7 +528,7 @@ impl Inspector {
             };
             return Some(format!("{}{stage}", if amp { "Amp Envelope " } else { "Free Envelope " }));
         }
-        let to_x = |f: u32| ((f as f32 / frames.max(1) as f32) - v0) / vl * w;
+        let to_x = |f: u32| ((f as f32 / span) - v0) / vl * w;
         let mut cands = vec![(m.start, "Start marker"), (m.end, "End marker")];
         if m.looping {
             cands.extend([(m.loop_start, "Loop start marker"), (m.loop_end, "Loop end marker")]);
@@ -543,14 +545,41 @@ impl Inspector {
         Some((file, frames))
     }
 
-    /// Apply the auto zoom mode to the selected layer's markers.
+    /// Sample rate of the selected layer's sample (peaks cache).
+    fn layer_rate(&self, model: &Model) -> Option<f32> {
+        let e = model.engine;
+        let file = model.layer_sample(e, model.pad[e], model.layer[e])?;
+        let mut cache = self.peaks.borrow_mut();
+        Some(cache.get(&file)?.rate)
+    }
+
+    /// The layer display's span in frames: the file, or longer to fit the
+    /// shown envelopes ([re:d2e8aa], [re:7402db]). The view fractions and
+    /// every time → x mapping of the display are fractions of it.
+    fn span(&self, model: &Model, frames: u32, rate: f32) -> f32 {
+        let e = model.engine;
+        let (p, l) = (model.pad[e], model.layer[e]);
+        let m = wave_markers(model, e, p, l, frames);
+        display_span(frames, rate, m.start, m.end, &layer_env_times(model, e, p, l, self.env_visible)).max(1.0)
+    }
+
+    /// The selected layer's file and display span in frames.
+    #[cfg(test)]
+    pub(crate) fn layer_span(&self, model: &Model) -> Option<(u32, f32)> {
+        let (_, frames) = self.layer_frames(model)?;
+        Some((frames, self.span(model, frames, self.layer_rate(model)?)))
+    }
+
+    /// Apply the auto zoom mode to the selected layer's markers (its
+    /// fractions of the file, scaled to the display span).
     fn apply_auto_zoom(&mut self, model: &Model) {
         let e = model.engine;
         let (p, l) = (model.pad[e], model.layer[e]);
         let Some((_, frames)) = self.layer_frames(model) else { return };
+        let span = self.layer_rate(model).map_or(frames as f32, |r| self.span(model, frames, r));
         let m = wave_markers(model, e, p, l, frames);
         if let Some(v) = crate::zoomslider::auto_zoom(self.zoom_mode, frames, m.start, m.end) {
-            self.view = v;
+            self.view = scale_view(v, frames as f32 / span.max(1.0));
         }
     }
 
@@ -1152,23 +1181,14 @@ impl Inspector {
                 let mut cache = self.peaks.borrow_mut();
                 let Some(pk) = cache.get(&file) else { return false };
                 let frames = pk.frames as u32;
+                let span = self.span(model, frames, pk.rate);
                 let (v0, vl) = self.view;
-                let to_frame = |x: f32| (((x / w.max(1.0)) * vl + v0).clamp(0.0, 1.0) * frames as f32) as u32;
-                let to_x = |f: u32| ((f as f32 / frames.max(1) as f32) - v0) / vl * w;
+                let to_frame = |x: f32| ((((x / w.max(1.0)) * vl + v0).max(0.0) * span) as u32).min(frames.saturating_sub(1));
+                let to_x = |f: u32| ((f as f32 / span) - v0) / vl * w;
                 // Envelope handles ([re:b2fe1b],
                 // [re:874f6e]) come first.
                 let h = app.ctrl(path).map(|c| c.rect.h as f32).unwrap_or(0.0) - crate::timeline::WAVE_TOP;
-                let geo = EnvGeo {
-                    w,
-                    y0: crate::timeline::WAVE_TOP,
-                    h,
-                    v0,
-                    vl,
-                    frames: frames as f32,
-                    rate: pk.rate,
-                    start: wave_markers(model, e, p, l, frames).start,
-                    end: wave_markers(model, e, p, l, frames).end,
-                };
+                let geo = EnvGeo { w, y0: crate::timeline::WAVE_TOP, h, v0, vl, span, rate: pk.rate, start: wave_markers(model, e, p, l, frames).start, end: wave_markers(model, e, p, l, frames).end };
                 let y = match ev {
                     UiEvent::Mouse { y, .. } => *y,
                     _ => 0.0,
@@ -1252,7 +1272,7 @@ impl Inspector {
                         let (zs, ss) = crate::zoomslider::drag_signs();
                         let factor = (-(y - y0) * zs / 100.0).exp2();
                         let tw = w;
-                        let zoomed = crate::zoomslider::zoom_in(v, factor, (x0 / w.max(1.0)).clamp(0.0, 1.0), tw, frames);
+                        let zoomed = crate::zoomslider::zoom_in(v, factor, (x0 / w.max(1.0)).clamp(0.0, 1.0), tw, span as u32);
                         self.view = crate::zoomslider::clamp((zoomed.0 + ss * (x - x0) / w.max(1.0) * zoomed.1, zoomed.1));
                         true
                     }
@@ -1286,7 +1306,7 @@ impl Inspector {
                         if was {
                             let m = wave_markers(model, e, p, l, frames);
                             if let Some(v) = crate::zoomslider::auto_zoom(self.zoom_mode, frames, m.start, m.end) {
-                                self.view = v;
+                                self.view = scale_view(v, frames as f32 / span);
                             }
                         }
                         was
@@ -1321,6 +1341,7 @@ impl Inspector {
             // Zoom bar (zoom in by 2 / 0.5 around 0.5).
             UiEvent::Clicked { path, name, .. } if (name == "ZoomInButton" || name == "ZoomOutButton") && app.ctrl(path).is_some_and(|c| c.attr("layerZoom").is_some()) => {
                 let Some((_, frames)) = self.layer_frames(model) else { return true };
+                let frames = self.layer_rate(model).map_or(frames, |r| self.span(model, frames, r) as u32);
                 let tw = find_tagged(&app.root, "WaveZoomSlider").map(|c| c.rect.w as f32).unwrap_or(1.0);
                 self.view = crate::zoomslider::zoom_in(self.view, if name == "ZoomInButton" { 2.0 } else { 0.5 }, 0.5, tw, frames);
                 true
@@ -1350,7 +1371,7 @@ impl Inspector {
             }
             UiEvent::Mouse { path, overload, kind, x, y } if overload == "WaveDisplayZoomSlider" && app.ctrl(path).is_some_and(|c| c.attr("layerZoom").is_some()) => {
                 let Some((tw, h)) = app.ctrl(path).map(|c| (c.rect.w as f32, c.rect.h as f32)) else { return false };
-                let min = self.layer_frames(model).map(|(_, n)| (64.0 / n.max(1) as f32).min(1.0)).unwrap_or(1.0);
+                let min = self.layer_frames(model).map(|(_, n)| (64.0 / self.layer_rate(model).map_or(n as f32, |r| self.span(model, n, r)).max(1.0)).min(1.0)).unwrap_or(1.0);
                 match kind {
                     dreist_gui::app::MouseKind::Down => {
                         self.zoom_drag = crate::zoomslider::hit(self.view, tw, h, *x, *y).map(|m| (m, *x));
@@ -1522,9 +1543,12 @@ impl Inspector {
         let disabled = wave_colour(s, "colLineDisabled", line);
         let looping_col = wave_colour(s, "colLineLooping", line);
         let m = wave_markers(model, e, pad, l, pk.frames as u32);
+        // [re:d2e8aa]: the display spans the file, or longer to fit the
+        // shown envelopes, the waveform then ending before the right edge.
+        let span = self.span(model, pk.frames as u32, pk.rate);
         let n = pk.channels[0].len();
         {
-            let frames = pk.frames.max(1) as f32;
+            let frames = span;
             let (v0, vl) = self.view;
             let x_of = |f: u32| ((f as f32 / frames - v0) / vl * w).round();
             crate::sampler::draw_outside(r, p, RectF::new(0.0, wy, w, h), x_of(m.start), x_of(m.end));
@@ -1540,10 +1564,14 @@ impl Inspector {
             }
         }
         let (v0, vl) = self.view;
-        let frac_of = |x: f32| v0 + x / w.max(1.0) * vl;
+        let file_frac = span / pk.frames.max(1) as f32;
+        let frac_of = |x: f32| (v0 + x / w.max(1.0) * vl) * file_frac;
         for x in 0..cols {
             let fa = frac_of(x as f32);
             let fb = frac_of(x as f32 + 1.0);
+            if fa >= 1.0 {
+                break;
+            }
             let a = ((fa * n as f32) as usize).min(n - 1);
             let b = ((fb * n as f32).ceil() as usize).max(a + 1).min(n);
             let frame = (fa * pk.frames as f32) as u32;
@@ -1562,8 +1590,8 @@ impl Inspector {
                 p.fill_rect(RectF::new(x as f32, y0, 1.0, (y1 - y0).max(1.0)), line);
             }
         }
-        // Timeline ([re:02b73a]) and the marker strip.
-        let frames = pk.frames.max(1) as f32;
+        // Timeline ([re:02b73a]) and the marker strip, over the span.
+        let frames = span;
         {
             let rate = pk.rate.max(1.0) as f64;
             let x_of = |t: f64| ((t * rate) as f32 / frames - v0) / vl * w;
@@ -1615,7 +1643,7 @@ impl Inspector {
                 let back = wave_colour(s, if is_amp { "colAmpEnvelopeBack" } else { "colFreeEnvelopeBack" }, pink.with_alpha(0.2));
                 p.fill_polygon(&poly, back);
                 p.polyline(&line_pts, wave_colour(s, "colEnvelopeLine", pink), 1.0);
-                let geo = EnvGeo { w, y0: wy, h, v0, vl, frames, rate: pk.rate, start: m.start, end: m.end };
+                let geo = EnvGeo { w, y0: wy, h, v0, vl, span: frames, rate: pk.rate, start: m.start, end: m.end };
                 let grabbed = self.env_drag.filter(|d| d.0 == is_amp).map(|d| d.1);
                 let handles = if mode == "OneShotLengthBound" { Vec::new() } else { env_handles(model, e, pad, l, is_amp, &mode, &geo, y, ah) };
                 // v1's grab colours (`EnvelopeGrabColour` /
@@ -1650,7 +1678,8 @@ struct EnvGeo {
     h: f32,
     v0: f32,
     vl: f32,
-    frames: f32,
+    /// The display span in frames ([re:d2e8aa]).
+    span: f32,
     rate: f32,
     start: u32,
     end: u32,
@@ -1658,10 +1687,10 @@ struct EnvGeo {
 
 impl EnvGeo {
     fn x_of(&self, t: f32) -> f32 {
-        ((t * self.rate) / self.frames - self.v0) / self.vl * self.w
+        ((t * self.rate) / self.span - self.v0) / self.vl * self.w
     }
     fn t_of(&self, x: f32) -> f32 {
-        (self.v0 + x / self.w.max(1.0) * self.vl) * self.frames / self.rate
+        (self.v0 + x / self.w.max(1.0) * self.vl) * self.span / self.rate
     }
     fn start_t(&self) -> f32 {
         self.start as f32 / self.rate
@@ -1678,6 +1707,49 @@ impl EnvGeo {
             _ => None,
         }
     }
+}
+
+/// Attack, decay, hold and release (seconds) of the shown envelopes
+/// (Amp, Free), and whether the layer plays one shot (v1 tests mode 0
+/// only, [re:7402db]).
+fn layer_env_times(model: &Model, e: usize, p: usize, l: usize, vis: (bool, bool)) -> EnvTimes {
+    let mode = model.layer_node(e, p, l).and_then(|n| n.attr("PlaybackMode")).map_or("OneShot", dreist_dsp::voice::PlaybackMode::canonical).to_string();
+    let times = |amp: bool| {
+        let v = |k: usize| model.layer_param(e, p, l, env_param(amp, k)).powi(4);
+        [v(0) * 10.0, v(1) * 10.0, v(3) * 60.0, v(4) * 15.0]
+    };
+    EnvTimes { one_shot: mode == "OneShot", amp: vis.0.then(|| times(true)), free: vis.1.then(|| times(false)) }
+}
+
+/// The shown envelopes' times ([`layer_env_times`]).
+struct EnvTimes {
+    one_shot: bool,
+    amp: Option<[f32; 4]>,
+    free: Option<[f32; 4]>,
+}
+
+/// [re:7402db]: the later end (seconds from the file start) of the shown
+/// envelopes, 0 with none: s + A + D + H + R one shot, else
+/// max(s + A + D, (end − 1) / rate) + R, s the start marker.
+fn env_end_secs(rate: f32, start: u32, end: u32, t: &EnvTimes) -> f64 {
+    let rate = rate.max(1.0);
+    let s = start as f32 / rate;
+    let end_s = end.saturating_sub(1) as f32 / rate;
+    let one = |[a, d, h, r]: [f32; 4]| if t.one_shot { s + a + d + h + r } else { (s + a + d).max(end_s) + r };
+    t.amp.map_or(0.0, one).max(t.free.map_or(0.0, one)) as f64
+}
+
+/// [re:d2e8aa]: the layer display's span in frames, max(file, envelope
+/// end). v1 keeps the start marker in the envelope end and holds no span
+/// during a drag ([re:d281af] is never called).
+fn display_span(frames: u32, rate: f32, start: u32, end: u32, t: &EnvTimes) -> f32 {
+    ((env_end_secs(rate, start, end, t) * rate as f64) as f32).max(frames as f32)
+}
+
+/// A view (start, size) in fractions of the file as fractions of the
+/// display span (`k` = file / span).
+fn scale_view(v: (f32, f32), k: f32) -> (f32, f32) {
+    (v.0 * k, v.1 * k)
 }
 
 fn env_param(amp: bool, k: usize) -> dreist_formats::LayerParam {
@@ -1927,7 +1999,7 @@ mod tests {
         eng.children.push(pad);
         doc.children.push(eng);
         let model = Model::new(doc);
-        let g = EnvGeo { w: 1000.0, y0: 0.0, h: 200.0, v0: 0.0, vl: 1.0, frames: 44100.0 * 20.0, rate: 44100.0, start: 0, end: 44100 * 20 };
+        let g = EnvGeo { w: 1000.0, y0: 0.0, h: 200.0, v0: 0.0, vl: 1.0, span: 44100.0 * 20.0, rate: 44100.0, start: 0, end: 44100 * 20 };
         let hs = env_handles(&model, 0, 0, 0, true, "OneShot", &g, 0.0, 100.0);
         let (_, a) = hs.iter().find(|(k, _)| *k == 0).copied().unwrap();
         // Attack 0.5 → 0.625 s → x = 31.25 px.
@@ -1944,6 +2016,28 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn display_span_fits_the_envelopes() {
+        let rate = 1000.0;
+        let frames = 10_000; // 10 s
+        let times = |one_shot: bool, a: f32, d: f32, h: f32, r: f32| EnvTimes { one_shot, amp: Some([a, d, h, r]), free: None };
+        // One shot, shorter than the file: the file.
+        assert_eq!(display_span(frames, rate, 0, frames, &times(true, 1.0, 1.0, 2.0, 1.0)), 10_000.0);
+        // One shot, longer: s + A + D + H + R.
+        assert_eq!(display_span(frames, rate, 0, frames, &times(true, 1.0, 1.0, 8.0, 5.0)), 15_000.0);
+        // The start marker counts: 2 s in, a 9 s envelope ends at 11 s.
+        assert_eq!(display_span(frames, rate, 2000, frames, &times(true, 1.0, 1.0, 5.0, 2.0)), 11_000.0);
+        // Gated, shorter: max(s + A + D, end) + R inside the file.
+        assert_eq!(display_span(frames, rate, 0, 6001, &times(false, 0.5, 0.5, 60.0, 2.0)), 10_000.0);
+        // Gated, longer: the release past the end marker (hold ignored).
+        assert_eq!(display_span(frames, rate, 0, 9001, &times(false, 0.5, 0.5, 60.0, 4.0)), 13_000.0);
+        assert_eq!(display_span(frames, rate, 0, 1001, &times(false, 9.0, 3.0, 0.0, 1.0)), 13_000.0);
+        // The later of Amp and Free, none shown: the file.
+        let both = EnvTimes { one_shot: true, amp: Some([1.0, 0.0, 0.0, 0.0]), free: Some([0.0, 0.0, 20.0, 0.0]) };
+        assert_eq!(display_span(frames, rate, 0, frames, &both), 20_000.0);
+        assert_eq!(display_span(frames, rate, 0, frames, &EnvTimes { one_shot: true, amp: None, free: None }), 10_000.0);
+    }
 
     #[test]
     fn zero_crossing_snap() {
