@@ -635,6 +635,8 @@ impl ClapPlugin for EinstPlugin {
 impl Vst3Plugin for EinstPlugin {
     const VST3_CLASS_ID: [u8; 16] = *b"EinstRsDrumSmplr";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Instrument, Vst3SubCategory::Drum, Vst3SubCategory::Sampler];
+    /// Studio One routes no kAux output buses: the sub outputs are main buses.
+    const VST3_AUX_OUTPUTS_AS_MAIN: bool = true;
 }
 
 nih_export_clap!(EinstPlugin);
