@@ -135,7 +135,7 @@ fn layer_slots(model: &Model, e: usize, p: usize, l: usize) -> Option<[dreist_fo
 /// as the mean of its slots there (`2d − 1`, as the conversion writes it,
 /// for the v2 voice and the transmod view), then a rebuild so the voices
 /// read the slots.
-fn sync_slots(model: &Model, e: usize, p: usize, l: usize, out: &mut Vec<Command>) {
+fn sync_slots(model: &mut Model, e: usize, p: usize, l: usize, out: &mut Vec<Command>) {
     let Some(slots) = layer_slots(model, e, p, l) else { return };
     let idx = [e as i32, p as i32, l as i32];
     for amp in [true, false] {

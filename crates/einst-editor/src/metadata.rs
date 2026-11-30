@@ -170,7 +170,8 @@ impl MetaData {
                                 // [re:af34e2] (port: a message menu).
                                 app.open_menu(path, vec![dreist_gui::menu::item("Metadata failed to save - is the directory read only?", false)], None);
                             }
-                            out.push(model.rebuild_command());
+                            // Sample metadata only: the document is unchanged.
+                            out.push(Command::Rebuild { doc: Box::new(model.doc.clone()), samples: model.samples.clone() });
                         }
                         self.close(app);
                     }

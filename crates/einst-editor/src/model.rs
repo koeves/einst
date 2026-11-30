@@ -95,8 +95,33 @@ impl Default for Model {
 
 impl Model {
     /// Rebuild the engine from the current document (structural edits).
-    pub fn rebuild_command(&self) -> crate::command::Command {
+    pub fn rebuild_command(&mut self) -> crate::command::Command {
+        self.fill_load_holds();
         crate::command::Command::Rebuild { doc: Box::new(self.doc.clone()), samples: self.samples.clone() }
+    }
+
+    /// [re:87acba]: layers saved without a hold (or with a negative one,
+    /// the attribute's default being −1) and pre-3000 layers get the hold
+    /// the engine works out on load, from the sample's region with pitch
+    /// compensation, so the layer panel and the wave display show (and the
+    /// project saves) the envelope that plays.
+    pub fn fill_load_holds(&mut self) {
+        for e in 0..ENGINES {
+            for p in 0..PADS {
+                for l in 0..LAYERS {
+                    let Some(n) = self.layer_node(e, p, l) else { continue };
+                    if !n.attr("AudioFileName").is_some_and(|f| !f.is_empty()) || !dreist_engine::hold::needs_reset_on_load(n) {
+                        continue;
+                    }
+                    let Some((frames, sr)) = self.layer_sample(e, p, l).and_then(|f| dreist_engine::audio::info(&f)) else { continue };
+                    let m = crate::inspector::wave_markers(self, e, p, l, frames as u32);
+                    let c = n.clone();
+                    let get = |q: dreist_formats::LayerParam| c.f32(q.name()).unwrap_or(q.default_value()).clamp(0.0, 1.0);
+                    let h = dreist_engine::hold::reset_hold_time(&get, false, (m.end - m.start.min(m.end)) as f64, frames as f64, sr, true);
+                    self.layer_mut(e, p, l).set("AmpEnvHold", h).set("FreeEnvHold", h);
+                }
+            }
+        }
     }
 
     /// Editable nodes (created on demand): engine, pad, layer.
@@ -352,5 +377,27 @@ mod tests {
         assert_eq!(out[1], (-0.25, 0.0));
         assert!(!lt.poll(None, &mut out));
         assert!(lt.poll(Some((&l[..10], &[])), &mut out), "next take restarts");
+    }
+
+    /// [re:87acba]: a layer saved without a hold gets the hold the engine
+    /// works out on load; a saved hold stays.
+    #[test]
+    fn load_holds_fill_missing_holds() {
+        let dir = std::env::temp_dir().join(format!("einst-editor-hold-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dreist_engine::write_wav(&dir.join("a.wav"), 44_100, &vec![0.1; 88_200], &vec![0.1; 88_200]).unwrap();
+        let xml = r#"<root version="3000"><Engine name="Engine0"><Pad name="Pad0"><Layer name="Layer0" AudioFileName="a.wav" /><Layer name="Layer1" AudioFileName="a.wav" AmpEnvHold="0.3" FreeEnvHold="0.3" /></Pad></Engine></root>"#;
+        let mut m = Model::new(Node::parse(xml).unwrap());
+        m.samples = Some(dir.clone());
+        assert_eq!(m.layer_param(0, 0, 0, dreist_formats::LayerParam::AmpEnvHold), 0.0);
+        m.fill_load_holds();
+        let p = |q: dreist_formats::LayerParam| q.default_value().clamp(0.0, 1.0);
+        let want = dreist_engine::hold::reset_hold_time(&p, false, 88_200.0, 88_200.0, 44_100.0, true);
+        assert!(want > 0.3);
+        for q in [dreist_formats::LayerParam::AmpEnvHold, dreist_formats::LayerParam::FreeEnvHold] {
+            assert!((m.layer_param(0, 0, 0, q) - want).abs() < 1e-6, "{q:?}");
+            assert_eq!(m.layer_param(0, 0, 1, q), 0.3, "{q:?}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
