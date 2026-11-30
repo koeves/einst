@@ -539,7 +539,7 @@ impl MidiMap {
         }
     }
 
-    fn rebuild(model: &Model, out: &mut Vec<Command>) {
+    fn rebuild(model: &mut Model, out: &mut Vec<Command>) {
         out.push(model.rebuild_command());
     }
 

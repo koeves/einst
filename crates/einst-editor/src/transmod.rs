@@ -598,7 +598,7 @@ impl Transmod {
     /// modulation from this source / from the product (confirmed; 0x32
     /// per source). The port edits the document and rebuilds.
     fn source_menu(&mut self, app: &mut App, model: &mut Model, ev: &UiEvent, out: &mut Vec<Command>) -> bool {
-        let rebuild = |model: &Model, out: &mut Vec<Command>| out.push(model.rebuild_command());
+        let rebuild = |model: &mut Model, out: &mut Vec<Command>| out.push(model.rebuild_command());
         match ev {
             UiEvent::RightClicked { path, name } if self.select.as_ref().is_some_and(|sp| path.starts_with(sp)) => {
                 let Some(s) = name.strip_prefix("Src").and_then(|n| n.parse::<usize>().ok()).filter(|s| (1..=28).contains(s)) else { return false };
