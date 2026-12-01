@@ -5029,3 +5029,27 @@ fn unsaved_project_finds_layer_samples() {
     assert_eq!(model.layer_sample(0, 0, 0), Some(f));
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// The browser's code-drawn lists, header and path repaint whole when a
+/// repaint touches part of them after their drawing changed; the pattern
+/// grid repaints only its playhead columns.
+#[test]
+fn browser_lists_repaint_whole() {
+    crate::app::test_setup();
+    let ed = Editor::new(dreist_gui::skin::default_theme(), crate::model::Model::new(crate::project::new_document())).expect("editor");
+    let mut found = Vec::new();
+    fn walk(c: &dreist_gui::ctrl::Ctrl, found: &mut Vec<(String, bool)>) {
+        if c.overload.starts_with("Browser") || c.overload == "PatternGrid" {
+            found.push((c.overload.clone(), c.attr("optRepaintWhole") == Some("true")));
+        }
+        for k in &c.children {
+            walk(k, found);
+        }
+    }
+    walk(&ed.app.root, &mut found);
+    for (name, on) in &found {
+        let want = ["BrowserSourceList", "BrowserFileList", "BrowserShortList", "BrowserListHeader", "BrowserPathNavigator"].contains(&name.as_str());
+        assert_eq!(*on, want, "{name}");
+    }
+    assert!(found.iter().filter(|(_, on)| *on).count() >= 5, "{found:?}");
+}
