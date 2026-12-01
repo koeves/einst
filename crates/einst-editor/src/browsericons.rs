@@ -100,6 +100,7 @@ pub fn badge(ext: &str) -> String {
     match e.as_str() {
         "wav" => "WAV",
         "aif" | "aiff" => "AIF",
+        "flac" => "FLC",
         "rx2" | "rex" | "rcy" | "rex2" => "REX",
         "patterntemplate" => "PTN",
         "kit" => "KIT",
@@ -183,6 +184,8 @@ mod tests {
         crate::app::test_setup();
         assert_eq!(super::badge("WAV"), "WAV");
         assert_eq!(super::badge("aiff"), "AIF");
+        assert_eq!(super::badge("flac"), "FLC");
+        assert_eq!(super::badge("mp3"), "MP3");
         assert_eq!(super::badge("rx2"), "REX");
         assert_eq!(super::badge("gru"), "GRU");
     }

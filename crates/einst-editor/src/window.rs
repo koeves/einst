@@ -157,7 +157,7 @@ pub fn native_dialogs() -> crate::DialogFn {
         }
         crate::Dialog::ChooseDocuments(start) => rfd::FileDialog::new().set_title(crate::modal::docs_browse_title()).set_directory(start_dir(start)).pick_folder(),
         crate::Dialog::LocateFile { title, start } => {
-            let d = rfd::FileDialog::new().set_title(title).add_filter("Audio", &["wav", "aif", "aiff"]);
+            let d = rfd::FileDialog::new().set_title(title).add_filter("Audio", &dreist_engine::audio::EXTENSIONS);
             match start {
                 Some(s) => d.set_directory(start_dir(s)),
                 None => d,
