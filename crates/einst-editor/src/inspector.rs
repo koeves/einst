@@ -1332,7 +1332,7 @@ impl Inspector {
             }
             // [re:1a34bd]: the wheel goes to the zoom slider, whose thumb
             // moves 5 px.
-            UiEvent::Wheel { path, overload, dy } if overload == "LayerWaveDisplay" => {
+            UiEvent::Wheel { path, overload, dy, .. } if overload == "LayerWaveDisplay" => {
                 let Some(w) = app.ctrl(path).map(|c| c.rect.w as f32) else { return false };
                 let tw = find_tagged(&app.root, "WaveZoomSlider").map(|c| c.rect.w as f32).unwrap_or(w);
                 self.view = wheel_thumb(self.view, *dy, tw);
@@ -1393,7 +1393,7 @@ impl Inspector {
                 true
             }
             // Wheel [re:78e62a]: the thumb moves 5 px.
-            UiEvent::Wheel { path, overload, dy } if overload == "WaveDisplayZoomSlider" && app.ctrl(path).is_some_and(|c| c.attr("layerZoom").is_some()) => {
+            UiEvent::Wheel { path, overload, dy, .. } if overload == "WaveDisplayZoomSlider" && app.ctrl(path).is_some_and(|c| c.attr("layerZoom").is_some()) => {
                 let Some(tw) = app.ctrl(path).map(|c| c.rect.w as f32) else { return false };
                 self.view = wheel_thumb(self.view, *dy, tw);
                 true

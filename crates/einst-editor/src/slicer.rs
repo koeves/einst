@@ -757,7 +757,7 @@ impl Slicer {
                 }
                 true
             }
-            UiEvent::Wheel { path, overload, dy } if self.mine(path) && overload == "SliceChopStepper" => {
+            UiEvent::Wheel { path, overload, dy, .. } if self.mine(path) && overload == "SliceChopStepper" => {
                 self.divisions = (self.divisions as i32 + dy.signum() as i32).clamp(1, 256) as u32;
                 self.reslice();
                 self.edited(model, out);
@@ -783,7 +783,7 @@ impl Slicer {
             }
             // v1: the wheel over the wave (and over the zoom bar) moves the
             // zoom bar's thumb 5 px ([re:1a34bd] → [re:78e62a]).
-            UiEvent::Wheel { path, overload, dy } if self.mine(path) && (overload == "EditorPreviewWaveEditor" || overload == "WaveDisplayZoomSlider") => {
+            UiEvent::Wheel { path, overload, dy, .. } if self.mine(path) && (overload == "EditorPreviewWaveEditor" || overload == "WaveDisplayZoomSlider") => {
                 let tw = self.overlay.as_ref().and_then(|o| app.ctrl(o)).and_then(|c| c.find(ZOOM_BAR)).map(|c| c.rect.w as f32).unwrap_or(1.0);
                 let (s, z) = self.view_frac();
                 let px = if *dy > 0.0 { 5.0 } else { -5.0 };
