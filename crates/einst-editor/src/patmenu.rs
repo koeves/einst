@@ -128,6 +128,15 @@ pub struct PatMenu {
     pub steps_copied: bool,
 }
 
+impl PatMenu {
+    /// The app's menu closed without a pick (Escape, a click elsewhere):
+    /// forget the menu kept open here, so a later pick in another menu is
+    /// not taken for it.
+    pub(crate) fn menu_dismissed(&mut self) {
+        self.open = None;
+    }
+}
+
 fn pattern_locked(model: &Model, e: usize, p: usize) -> bool {
     model.pattern_node(e, p).is_some_and(|n| n.locked())
 }
@@ -283,7 +292,7 @@ impl PatMenu {
     #[allow(clippy::too_many_arguments)]
     fn apply(&mut self, app: &mut App, anchor: &[usize], model: &mut Model, clip: &mut Clipboard, n: usize, a: Action, out: &mut Vec<Command>) -> bool {
         let e = model.engine;
-        let rebuild = |model: &Model, out: &mut Vec<Command>| out.push(model.rebuild_command());
+        let rebuild = |model: &mut Model, out: &mut Vec<Command>| out.push(model.rebuild_command());
         let pattern_items = |model: &Model, f: &dyn Fn(usize) -> Action| -> Vec<(String, Action, bool)> {
             (0..PATTERNS)
                 .map(|q| {

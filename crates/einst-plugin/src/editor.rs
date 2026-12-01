@@ -13,118 +13,8 @@ use dreist_formats::Node;
 use einst_editor::{Command, Editor as DreistGui, Model};
 use nih_plug::prelude::*;
 
-/// Engine state the GUI displays, refreshed by the audio thread.
-#[derive(Clone, Debug, Default)]
-pub struct UiState {
-    pub playing: bool,
-    pub tempo: f64,
-    pub steps: [Option<u32>; 8],
-    /// Mini sequencer playing step per transmod slot (−1: none).
-    pub seq_steps: Option<[i32; 16]>,
-    /// Retriggered transmod sources (bit mask) for the source flashes.
-    pub mods_triggered: u32,
-    /// Song position (QN) while playing.
-    pub song_pos: Option<f64>,
-    /// The host reports a loop this block.
-    pub host_loop: bool,
-    /// Messages from editor-only bindings.
-    pub editor_messages: Vec<dreist_engine::binding::Message>,
-    /// Bound parameters moved by MIDI CCs / host automation (latest per
-    /// target), for the editor's document.
-    pub automation: Vec<dreist_engine::binding::Message>,
-    pub sampler: einst_editor::model::SamplerView,
-    /// Last MIDI CC (count, channel, controller) for MIDI learn.
-    pub last_cc: (u32, u8, u8),
-    /// Peak levels since the editor's last meter tick.
-    pub meters: dreist_engine::Meters,
-    /// Finished sampler takes and their sample rate, for the editor to save.
-    pub takes: Vec<(dreist_engine::sampler::Take, f32)>,
-    /// Incoming MIDI for the MIDI console.
-    pub midi_log: Vec<[u8; 3]>,
-    /// Live take display: a new take started, and new min/max pairs.
-    pub live_reset: bool,
-    pub live: Vec<(f32, f32)>,
-    /// Song recorder messages.
-    pub song_events: Vec<dreist_engine::songrec::SongEvent>,
-    /// Pattern retro recording input.
-    pub retro_events: Vec<dreist_engine::songrec::RetroEvent>,
-    /// Steps the engine wrote (recording).
-    pub step_writes: Vec<dreist_engine::StepWrite>,
-    /// Scene notifications.
-    pub scene_events: Vec<dreist_engine::scene::SceneEvent>,
-    /// A reserved buffer for the sampler's next take (see
-    /// [re:23fa47]), kept ready by the rebuild worker.
-    pub spare_take: Option<dreist_engine::sampler::Take>,
-}
-
-/// The GUI's copy of what the audio thread left in [`UiState`], taken under
-/// the lock and handled after releasing it.
-#[derive(Default)]
-struct Inbox {
-    playing: bool,
-    tempo: f64,
-    steps: [Option<u32>; 8],
-    seq_steps: Option<[i32; 16]>,
-    mods_triggered: u32,
-    song_pos: Option<f64>,
-    host_loop: bool,
-    editor_messages: Vec<dreist_engine::binding::Message>,
-    automation: Vec<dreist_engine::binding::Message>,
-    sampler: Option<einst_editor::model::SamplerView>,
-    last_cc: (u32, u8, u8),
-    meters: dreist_engine::Meters,
-    takes: Vec<(dreist_engine::sampler::Take, f32)>,
-    midi_log: Vec<[u8; 3]>,
-    live_reset: bool,
-    live: Vec<(f32, f32)>,
-    song_events: Vec<dreist_engine::songrec::SongEvent>,
-    retro_events: Vec<dreist_engine::songrec::RetroEvent>,
-    step_writes: Vec<dreist_engine::StepWrite>,
-    scene_events: Vec<dreist_engine::scene::SceneEvent>,
-}
-
-impl Inbox {
-    /// Move the queues out of `s` (draining keeps the audio thread's
-    /// reserved capacity) and copy the display state.
-    fn collect(&mut self, s: &mut UiState) {
-        self.playing = s.playing;
-        self.tempo = s.tempo;
-        self.steps = s.steps;
-        self.seq_steps = s.seq_steps.take();
-        self.mods_triggered |= std::mem::take(&mut s.mods_triggered);
-        self.song_pos = s.song_pos;
-        self.host_loop = s.host_loop;
-        self.editor_messages.append(&mut s.editor_messages);
-        self.automation.append(&mut s.automation);
-        self.sampler = Some(s.sampler.clone());
-        self.last_cc = s.last_cc;
-        self.meters.merge(&s.meters);
-        s.meters.clear();
-        s.sampler.meters = (0.0, 0.0);
-        self.takes.append(&mut s.takes);
-        self.midi_log.append(&mut s.midi_log);
-        self.live_reset |= std::mem::take(&mut s.live_reset);
-        self.live.append(&mut s.live);
-        self.song_events.append(&mut s.song_events);
-        self.retro_events.append(&mut s.retro_events);
-        self.step_writes.append(&mut s.step_writes);
-        self.scene_events.append(&mut s.scene_events);
-    }
-
-    /// Handled: empty the queues, keeping their capacity.
-    fn clear(&mut self) {
-        self.editor_messages.clear();
-        self.automation.clear();
-        self.meters.clear();
-        self.midi_log.clear();
-        self.live_reset = false;
-        self.live.clear();
-        self.song_events.clear();
-        self.retro_events.clear();
-        self.step_writes.clear();
-        self.scene_events.clear();
-    }
-}
+use einst_editor::uistate::Inbox;
+pub use einst_editor::uistate::UiState;
 
 #[derive(Default)]
 pub struct Bridge {
@@ -361,6 +251,8 @@ pub struct DreistEditor {
     /// The host's scale factor (`f32` bits; Windows and Linux, see
     /// `set_scale_factor`).
     pub host_scale: std::sync::atomic::AtomicU32,
+    /// The open window's inbox for the keys the host passes the editor.
+    pub host_keys: std::sync::Mutex<Option<Arc<dreist_gui::hostkeys::HostKeys>>>,
 }
 
 /// The window's size: v1's fixed size × the UI scale
@@ -662,6 +554,7 @@ impl Editor for DreistEditor {
             inbox.clear();
         });
         let scale = f32::from_bits(self.host_scale.load(std::sync::atomic::Ordering::Relaxed)) as f64;
+        *lock(&self.host_keys) = Some(gui.app.host_keys.clone());
         Box::new(Handle(einst_editor::window::open_parented(&parent, gui, link, scale)))
     }
 
@@ -681,6 +574,11 @@ impl Editor for DreistEditor {
         // window takes it too.
         self.host_scale.store(factor.to_bits(), std::sync::atomic::Ordering::Relaxed);
         true
+    }
+
+    /// Live on Windows passes the keys for text boxes here.
+    fn host_key(&self, down: bool, character: u16, key_code: i16, modifiers: i16) -> bool {
+        lock(&self.host_keys).as_ref().is_some_and(|k| k.vst3(down, character, key_code, modifiers))
     }
 
     fn param_value_changed(&self, _id: &str, _normalized_value: f32) {}

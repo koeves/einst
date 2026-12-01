@@ -49,7 +49,7 @@ pub(crate) fn atof(s: &str) -> f32 {
 
 /// [re:4e4543].
 pub fn is_audio(ext: &str) -> bool {
-    ["wav", "aif", "aiff", "rcy", "rx2", "rex", "rex2", "rcso", "sampler"].iter().any(|x| ext.eq_ignore_ascii_case(x))
+    dreist_engine::audio::is_supported(ext) || ["rcy", "rx2", "rex", "rex2", "rcso", "sampler"].iter().any(|x| ext.eq_ignore_ascii_case(x))
 }
 
 /// [re:d169a7].
@@ -266,6 +266,15 @@ pub struct SearchPane {
     rows: [(usize, usize, String); 3],
     match_all: bool,
     menu: Option<PaneMenu>,
+}
+
+impl SearchPane {
+    /// The app's menu closed without a pick (Escape, a click elsewhere):
+    /// forget the menu kept open here, so a later pick in another menu is
+    /// not taken for it.
+    pub(crate) fn menu_dismissed(&mut self) {
+        self.menu = None;
+    }
 }
 
 impl Default for SearchPane {

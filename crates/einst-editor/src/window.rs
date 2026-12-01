@@ -25,6 +25,7 @@ impl WindowApp for Hosted {
         }
     }
     fn frame(&mut self) {
+        self.0.poll_waveforms();
         let cmds = self.0.take_commands();
         (self.1)(&mut self.0, cmds);
     }
@@ -156,7 +157,7 @@ pub fn native_dialogs() -> crate::DialogFn {
         }
         crate::Dialog::ChooseDocuments(start) => rfd::FileDialog::new().set_title(crate::modal::docs_browse_title()).set_directory(start_dir(start)).pick_folder(),
         crate::Dialog::LocateFile { title, start } => {
-            let d = rfd::FileDialog::new().set_title(title).add_filter("Audio", &["wav", "aif", "aiff"]);
+            let d = rfd::FileDialog::new().set_title(title).add_filter("Audio", &dreist_engine::audio::EXTENSIONS);
             match start {
                 Some(s) => d.set_directory(start_dir(s)),
                 None => d,
@@ -179,6 +180,7 @@ pub fn open_blocking(mut ed: Editor, mut on_commands: impl FnMut(Vec<Command>) +
         ed.dialogs = Some(native_dialogs());
         ed.files_dialogs = Some(native_files_dialogs());
     }
+    ed.decode_waveforms_in_background();
     dreist_gui::window::open_blocking(
         Hosted(
             ed,
@@ -199,6 +201,7 @@ pub fn open_parented<P: dreist_gui::window::RawHandle>(parent: &P, mut ed: Edito
         ed.dialogs = Some(native_dialogs());
         ed.files_dialogs = Some(native_files_dialogs());
     }
+    ed.decode_waveforms_in_background();
     dreist_gui::window::open_parented_scaled(parent, Hosted(ed, link), scale)
 }
 

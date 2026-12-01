@@ -108,6 +108,19 @@ pub struct Transmod {
     pub trigger_request: Option<(usize, Vec<usize>)>,
 }
 
+impl Transmod {
+    /// The app's menu closed without a pick (Escape, a click elsewhere):
+    /// forget the menu kept open here, so a later pick in another menu is
+    /// not taken for it.
+    pub(crate) fn menu_dismissed(&mut self) {
+        self.menu = None;
+        self.popup = None;
+        self.confirm_remove = None;
+        self.src_menu = None;
+        self.src_confirm = None;
+    }
+}
+
 /// [re:0c608b]: the 16 step cells
 /// (x, width) across a `SeqGridRect` `w` pixels wide.
 pub fn seq_cells(w: i32) -> [(i32, i32); 16] {
@@ -585,7 +598,7 @@ impl Transmod {
     /// modulation from this source / from the product (confirmed; 0x32
     /// per source). The port edits the document and rebuilds.
     fn source_menu(&mut self, app: &mut App, model: &mut Model, ev: &UiEvent, out: &mut Vec<Command>) -> bool {
-        let rebuild = |model: &Model, out: &mut Vec<Command>| out.push(model.rebuild_command());
+        let rebuild = |model: &mut Model, out: &mut Vec<Command>| out.push(model.rebuild_command());
         match ev {
             UiEvent::RightClicked { path, name } if self.select.as_ref().is_some_and(|sp| path.starts_with(sp)) => {
                 let Some(s) = name.strip_prefix("Src").and_then(|n| n.parse::<usize>().ok()).filter(|s| (1..=28).contains(s)) else { return false };

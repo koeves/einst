@@ -80,153 +80,11 @@ pub struct Model {
     pub(crate) pattern_grown: bool,
 }
 
-/// Frames per min/max pair of the live take display.
-pub const LIVE_BUCKET: usize = 256;
-
-/// Min/max of a stereo block.
-pub fn bucket(l: &[f32], r: &[f32]) -> (f32, f32) {
-    l.iter().chain(r.iter()).fold((0.0f32, 0.0f32), |(lo, hi), &x| (lo.min(x), hi.max(x)))
-}
-
-/// The pad inspector's wave display in sampling mode
-/// ([re:e7fe61], [re:ccf9e2]
-/// [re:ccf9e2]): the take being recorded or the last take, as min/max pairs
-/// of `LIVE_BUCKET` frames, until the layer view takes over again.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Sampling {
-    pub buckets: Vec<(f32, f32)>,
-    pub frames: usize,
-    /// (engine, pad, layer) selected when sampling started.
-    pub selection: (usize, usize, usize),
-}
-
-/// Audio-thread side of the live take display: turns the growing take into
-/// new min/max pairs.
-#[derive(Clone, Debug, Default)]
-pub struct LiveTake {
-    frames: usize,
-    active: bool,
-}
-
-impl LiveTake {
-    /// Append pairs for the frames recorded since the last call, within
-    /// `out`'s reserved room (the audio thread calls this; the rest follows
-    /// once the editor drained it); returns whether a new take started
-    /// (the display restarts).
-    pub fn poll(&mut self, take: Option<(&[f32], &[f32])>, out: &mut Vec<(f32, f32)>) -> bool {
-        let Some((l, r)) = take else {
-            self.active = false;
-            return false;
-        };
-        let reset = !self.active || l.len() < self.frames;
-        if reset {
-            self.frames = 0;
-            self.active = true;
-        }
-        while self.frames + LIVE_BUCKET <= l.len() && out.len() < out.capacity() {
-            let (a, b) = (self.frames, self.frames + LIVE_BUCKET);
-            out.push(bucket(&l[a..b], r.get(a..b.min(r.len())).unwrap_or(&[])));
-            self.frames = b;
-        }
-        reset
-    }
-}
-
-/// What the sampler panel shows ([re:e99ba3]).
-#[derive(Clone, Debug, PartialEq)]
-pub struct SamplerView {
-    /// 0 idle, 1 armed, 2 recording.
-    pub state: u8,
-    pub start_mode: u8,
-    /// 0 stereo, 1 left, 2 right.
-    pub channels: u8,
-    pub beats_mode: bool,
-    pub bars: u32,
-    pub beats: u32,
-    pub secs: f32,
-    pub input_gain: f32,
-    pub thru: bool,
-    pub start_threshold: f32,
-    pub stop_threshold: f32,
-    pub meters: (f32, f32),
-    pub takes: usize,
-    /// Follow (`e_setAutoSamplerMode` 0x100): `sampler::AUTO_MODES` index.
-    pub auto_mode: usize,
-    /// Preview volume (`e_setPreviewVolume` 0xe8).
-    pub preview_volume: f32,
-    /// Record source (`recordsource`, `sampler::SOURCE_*`).
-    pub source: i32,
-}
-
-impl Default for SamplerView {
-    fn default() -> Self {
-        SamplerView::of(&dreist_engine::sampler::Sampler::default())
-    }
-}
-
-impl SamplerView {
-    pub fn of(s: &dreist_engine::sampler::Sampler) -> SamplerView {
-        use dreist_engine::sampler::{Channels, State};
-        SamplerView {
-            state: match s.state {
-                State::Idle => 0,
-                State::Armed => 1,
-                State::Recording => 2,
-            },
-            start_mode: s.start_mode as u8,
-            channels: match s.channels {
-                Channels::Stereo => 0,
-                Channels::Left => 1,
-                Channels::Right => 2,
-            },
-            beats_mode: s.beats_mode,
-            bars: s.bars,
-            beats: s.beats,
-            secs: s.secs,
-            input_gain: s.input_gain,
-            thru: s.thru,
-            start_threshold: s.start_threshold,
-            stop_threshold: s.stop_threshold,
-            meters: s.meters,
-            takes: s.takes,
-            auto_mode: s.auto_mode,
-            preview_volume: 0.793_700_5,
-            source: s.source,
-        }
-    }
-}
-
-/// Show a transmod knob for `source`: the base value, or the source's depth
-/// (−1..1) as an editable zone around the base (see dreist-gui render).
-pub fn bind_knob(c: &mut dreist_gui::Ctrl, source: usize, base: f32, depth: f32) {
-    if source == 0 {
-        c.value = base;
-        c.remove_attr("editingDepth");
-        c.remove_attr("modDepth");
-    } else {
-        c.value = (depth + 1.0) / 2.0;
-        c.set_attr("editingDepth", "true".into());
-        c.set_attr("baseValue", base.to_string());
-        c.set_attr("modDepth", depth.to_string());
-    }
-}
-
-/// The (source, value) to send for transmod knob `c` moved to `v` while
-/// `source` is selected: a primary (centre) drag edits the base.
-/// The transmod sources (bit per source 1..=28) with a non-zero depth on
-/// parameter `key` of `node` (the objects' `Get…ModulationBitField`).
-pub fn modulation_mask(node: Option<&Node>, key: &str) -> u32 {
-    let Some(n) = node else { return 0 };
-    (1..=28).filter(|&s| dreist_engine::engine::doc::attr_name(key, s).and_then(|k| n.f32(&k)).is_some_and(|d| d != 0.0)).fold(0, |m, s| m | 1 << s)
-}
+pub use dreist_editor_core::knob::{bind_knob, knob_value, modulation_mask};
+pub use dreist_editor_core::sampling::{LIVE_BUCKET, LiveTake, SamplerView, Sampling, bucket};
 
 pub fn knob_edit(c: Option<&dreist_gui::Ctrl>, source: usize, v: f32) -> (usize, f32) {
     if c.is_some_and(|c| c.attr("dragPart") == Some("primary")) { (0, v) } else { (source, knob_value(source, v)) }
-}
-
-/// The value to send for a knob moved to `v` while editing `source`.
-pub fn knob_value(source: usize, v: f32) -> f32 {
-    if source == 0 { v } else { v * 2.0 - 1.0 }
 }
 
 impl Default for Model {
@@ -237,8 +95,33 @@ impl Default for Model {
 
 impl Model {
     /// Rebuild the engine from the current document (structural edits).
-    pub fn rebuild_command(&self) -> crate::command::Command {
+    pub fn rebuild_command(&mut self) -> crate::command::Command {
+        self.fill_load_holds();
         crate::command::Command::Rebuild { doc: Box::new(self.doc.clone()), samples: self.samples.clone() }
+    }
+
+    /// [re:87acba]: layers saved without a hold (or with a negative one,
+    /// the attribute's default being −1) and pre-3000 layers get the hold
+    /// the engine works out on load, from the sample's region with pitch
+    /// compensation, so the layer panel and the wave display show (and the
+    /// project saves) the envelope that plays.
+    pub fn fill_load_holds(&mut self) {
+        for e in 0..ENGINES {
+            for p in 0..PADS {
+                for l in 0..LAYERS {
+                    let Some(n) = self.layer_node(e, p, l) else { continue };
+                    if !n.attr("AudioFileName").is_some_and(|f| !f.is_empty()) || !dreist_engine::hold::needs_reset_on_load(n) {
+                        continue;
+                    }
+                    let Some((frames, sr)) = self.layer_sample(e, p, l).and_then(|f| dreist_engine::audio::info(&f)) else { continue };
+                    let m = crate::inspector::wave_markers(self, e, p, l, frames as u32);
+                    let c = n.clone();
+                    let get = |q: dreist_formats::LayerParam| c.f32(q.name()).unwrap_or(q.default_value()).clamp(0.0, 1.0);
+                    let h = dreist_engine::hold::reset_hold_time(&get, false, (m.end - m.start.min(m.end)) as f64, frames as f64, sr, true);
+                    self.layer_mut(e, p, l).set("AmpEnvHold", h).set("FreeEnvHold", h);
+                }
+            }
+        }
     }
 
     /// Editable nodes (created on demand): engine, pad, layer.
@@ -408,7 +291,10 @@ impl Model {
     /// Absolute path of the layer's sample.
     pub fn layer_sample(&self, e: usize, p: usize, l: usize) -> Option<std::path::PathBuf> {
         let f = self.layer_node(e, p, l)?.attr("AudioFileName")?;
-        Some(dreist_formats::model::resolve_sample(self.samples.as_ref()?, f))
+        // An unsaved project has no samples folder: resolve against the
+        // current folder, as the engine does.
+        let samples = self.samples.as_deref().unwrap_or(std::path::Path::new("."));
+        Some(dreist_formats::model::resolve_sample(samples, f))
     }
 
     pub fn layer(&self, e: usize, p: usize, l: usize) -> LayerFlags {
@@ -464,6 +350,20 @@ impl Model {
 mod tests {
     use super::*;
 
+    /// Repro: the call a new take starts in keeps that take's first pair;
+    /// only the previous take's go.
+    #[test]
+    fn new_take_keeps_its_first_pair() {
+        let mut lt = LiveTake::default();
+        let mut out = Vec::with_capacity(16);
+        let old = vec![-1.0f32; 600];
+        lt.poll(Some((&old, &[])), &mut out);
+        assert_eq!(out.len(), 2);
+        let new = vec![0.5f32; 300];
+        assert!(lt.poll(Some((&new, &[])), &mut out), "a new take restarts the display");
+        assert_eq!(out, vec![(0.0, 0.5)], "only the new take's first pair");
+    }
+
     #[test]
     fn live_take_appends_and_restarts() {
         crate::app::test_setup();
@@ -477,5 +377,27 @@ mod tests {
         assert_eq!(out[1], (-0.25, 0.0));
         assert!(!lt.poll(None, &mut out));
         assert!(lt.poll(Some((&l[..10], &[])), &mut out), "next take restarts");
+    }
+
+    /// [re:87acba]: a layer saved without a hold gets the hold the engine
+    /// works out on load; a saved hold stays.
+    #[test]
+    fn load_holds_fill_missing_holds() {
+        let dir = std::env::temp_dir().join(format!("einst-editor-hold-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dreist_engine::write_wav(&dir.join("a.wav"), 44_100, &vec![0.1; 88_200], &vec![0.1; 88_200]).unwrap();
+        let xml = r#"<root version="3000"><Engine name="Engine0"><Pad name="Pad0"><Layer name="Layer0" AudioFileName="a.wav" /><Layer name="Layer1" AudioFileName="a.wav" AmpEnvHold="0.3" FreeEnvHold="0.3" /></Pad></Engine></root>"#;
+        let mut m = Model::new(Node::parse(xml).unwrap());
+        m.samples = Some(dir.clone());
+        assert_eq!(m.layer_param(0, 0, 0, dreist_formats::LayerParam::AmpEnvHold), 0.0);
+        m.fill_load_holds();
+        let p = |q: dreist_formats::LayerParam| q.default_value().clamp(0.0, 1.0);
+        let want = dreist_engine::hold::reset_hold_time(&p, false, 88_200.0, 88_200.0, 44_100.0, true);
+        assert!(want > 0.3);
+        for q in [dreist_formats::LayerParam::AmpEnvHold, dreist_formats::LayerParam::FreeEnvHold] {
+            assert!((m.layer_param(0, 0, 0, q) - want).abs() < 1e-6, "{q:?}");
+            assert_eq!(m.layer_param(0, 0, 1, q), 0.3, "{q:?}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
