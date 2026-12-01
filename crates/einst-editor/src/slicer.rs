@@ -484,7 +484,7 @@ impl Slicer {
         self.open && self.overlay.as_ref().is_some_and(|o| path.starts_with(o))
     }
 
-    fn rebuild(model: &Model, out: &mut Vec<Command>) {
+    fn rebuild(model: &mut Model, out: &mut Vec<Command>) {
         out.push(model.rebuild_command());
     }
 

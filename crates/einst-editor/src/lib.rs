@@ -4,7 +4,7 @@
 //! the dreist-re GUI notes.
 
 mod accel;
-pub use dreist_editor_core::{command, options};
+pub use dreist_editor_core::{command, options, uistate};
 use dreist_editor_core::{fxtext, swing, tabs, timeline, transmodvis, undo};
 pub mod app;
 pub mod browser;
@@ -562,6 +562,7 @@ impl Editor {
         let keep = (self.model.pad, self.model.name.take(), self.model.samples.take(), self.model.editor_tab, self.model.utility_tab);
         self.model = Model::new(doc);
         (self.model.pad, self.model.name, self.model.samples, self.model.editor_tab, self.model.utility_tab) = keep;
+        self.model.fill_load_holds();
         self.sync();
     }
 }

@@ -1894,7 +1894,10 @@ fn layer_wave_zoom_bar() {
     assert!(tagged(&ed.app.root, "AutoZoomGroup", &mut group));
     group.push(2);
     ed.handle(&UiEvent::Clicked { path: group.clone(), name: String::new(), id: 0, on: true });
-    assert!((ed.inspector.view.1 - 0.01).abs() < 1e-4, "start-marker zoom: {:?}", ed.inspector.view);
+    // 1 % of the file, as a fraction of the display span (longer than the
+    // file when an envelope runs past it).
+    let (frames, span) = ed.inspector.layer_span(&ed.model).unwrap();
+    assert!((ed.inspector.view.1 - 0.01 * frames as f32 / span).abs() < 1e-4, "start-marker zoom: {:?}", ed.inspector.view);
     // Back to no auto zoom (the option is restored).
     *group.last_mut().unwrap() = 0;
     ed.handle(&UiEvent::Clicked { path: group, name: String::new(), id: 0, on: true });
@@ -5008,4 +5011,45 @@ fn the_performance_readout_covers_no_control() {
     ed.place_perf();
     assert_eq!(ed.app.abs_rect(&list).h, h + dreist_gui::perf::STRIP);
     assert!(ed.app.root.children.iter().all(|c| c.name != dreist_gui::perf::NAME));
+}
+
+/// A sample loaded into an unsaved project (no samples folder) is found,
+/// so the wave display shows it.
+#[test]
+fn unsaved_project_finds_layer_samples() {
+    crate::app::test_setup();
+    let mut model = Model::new(project::new_document());
+    assert!(model.samples.is_none());
+    let tmp = std::env::temp_dir().join(format!("einst-unsaved-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let f = tmp.join("tone.wav");
+    let tone: Vec<f32> = (0..4410).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+    dreist_engine::write_wav(&f, 44100, &tone, &tone).unwrap();
+    assert!(crate::browser::load_sample_into_layer(&mut model, 0, 0, 0, &f));
+    assert_eq!(model.layer_sample(0, 0, 0), Some(f));
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The browser's code-drawn lists, header and path repaint whole when a
+/// repaint touches part of them after their drawing changed; the pattern
+/// grid repaints only its playhead columns.
+#[test]
+fn browser_lists_repaint_whole() {
+    crate::app::test_setup();
+    let ed = Editor::new(dreist_gui::skin::default_theme(), crate::model::Model::new(crate::project::new_document())).expect("editor");
+    let mut found = Vec::new();
+    fn walk(c: &dreist_gui::ctrl::Ctrl, found: &mut Vec<(String, bool)>) {
+        if c.overload.starts_with("Browser") || c.overload == "PatternGrid" {
+            found.push((c.overload.clone(), c.attr("optRepaintWhole") == Some("true")));
+        }
+        for k in &c.children {
+            walk(k, found);
+        }
+    }
+    walk(&ed.app.root, &mut found);
+    for (name, on) in &found {
+        let want = ["BrowserSourceList", "BrowserFileList", "BrowserShortList", "BrowserListHeader", "BrowserPathNavigator"].contains(&name.as_str());
+        assert_eq!(*on, want, "{name}");
+    }
+    assert!(found.iter().filter(|(_, on)| *on).count() >= 5, "{found:?}");
 }

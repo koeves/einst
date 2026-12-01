@@ -1093,8 +1093,19 @@ fn build_column(skin: &mut Skin, host: &mut Ctrl) -> Result<(), EditorError> {
     split.children.push(pane);
     host.children.push(split);
     host.children.push(footer);
+    // The code-drawn lists, list header and path change as a whole when
+    // the folder changes: a repaint touching part of one repaints all of
+    // it once its drawing changed (`optRepaintWhole`).
+    host.walk_mut(&mut |c| {
+        if REPAINT_WHOLE.contains(&c.overload.as_str()) {
+            c.set_attr("optRepaintWhole", "true".into());
+        }
+    });
     Ok(())
 }
+
+/// The browser panels that repaint whole ([`dreist_gui::app::App`]).
+const REPAINT_WHOLE: [&str; 5] = ["BrowserSourceList", "BrowserFileList", "BrowserShortList", "BrowserListHeader", "BrowserPathNavigator"];
 
 /// Remember a footer state.
 fn save_flag(key: &str, on: bool) {

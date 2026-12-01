@@ -58,7 +58,6 @@ sudo ./install.sh --system  # all users
 ```
 
 - **Blocked scripts**: `powershell -ExecutionPolicy Bypass -File .\install.ps1`.
-- **Runtime**: the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) (2015–2022, x64).
 - **First launch**: if SmartScreen warns about the unsigned build, choose More info › Run anyway.
 
 ### Linux
@@ -97,7 +96,7 @@ sudo ./install.sh --system  # all users
 ## Limitations
 
 - **Samples**: none included. Einst plays Geist v1 and Geist2 content (kits, presets, expansions).
-- **Drags out of the window**: macOS only.
+- **Drags out of the window**: macOS and Windows.
 - **Drops into the window**: macOS and Windows only.
 - **REX files**: macOS only.
 - **Audio Unit**: macOS only. Send Note and Send CC do not reach Logic, which takes no MIDI out of an instrument.
