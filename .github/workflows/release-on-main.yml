@@ -67,6 +67,7 @@ jobs:
     with:
       tag: ${{ needs.version.outputs.tag }}
       upload: true
+    secrets: inherit
     permissions:
       contents: write
       pull-requests: write # release.yml -> commits.yml (release-version)
