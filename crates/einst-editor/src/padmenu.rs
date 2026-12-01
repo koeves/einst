@@ -320,7 +320,7 @@ impl PadMenu {
         let Some((p, actions, _)) = self.open.take() else { return Outcome::default() };
         let a = actions.get(index).copied().unwrap_or(PadAction::None);
         let e = model.engine;
-        let rebuild = |model: &Model, out: &mut Vec<Command>| out.push(model.rebuild_command());
+        let rebuild = |model: &mut Model, out: &mut Vec<Command>| out.push(model.rebuild_command());
         let layer_items = |model: &Model, f: &dyn Fn(usize) -> PadAction, need_unlocked: bool| -> Vec<(String, PadAction, bool)> {
             (0..LAYERS)
                 .filter(|&l| model.layer(e, p, l).valid)

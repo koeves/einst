@@ -69,6 +69,9 @@ pub fn type_label(path: &Path, dir: bool) -> &'static str {
         "wav" => "Wave",
         "aif" => "AIF",
         "aiff" => "AIFF",
+        "flac" => "FLAC",
+        "ogg" => "Ogg Vorbis",
+        "mp3" => "MP3",
         "rx2" | "rex2" => "REX 2",
         "rex" | "rcy" | "rcso" => "Recycle",
         "mid" => "MIDI",
@@ -140,7 +143,7 @@ fn view_type(e: &Entry) -> Option<usize> {
     }
     let ext = e.path.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
     Some(match ext.as_str() {
-        "wav" | "aif" | "aiff" | "rx2" | "rex" | "rex2" | "rcy" | "rcso" => 0,
+        "wav" | "aif" | "aiff" | "flac" | "ogg" | "mp3" | "rx2" | "rex" | "rex2" | "rcy" | "rcso" => 0,
         "mid" => 7,
         "kit" => 8,
         "g01" => 9,
@@ -205,14 +208,14 @@ fn scroll_thumb(h: f32, n: usize, scroll: usize) -> (f32, f32) {
     (((h - th) * scroll.min(n - vis) as f32 / (n - vis) as f32).round(), th)
 }
 
-/// Listed files besides projects and kits of every family.
-const EXTENSIONS: [&str; 13] = ["wav", "aif", "aiff", "patterntemplate", "rx2", "rex", "rcy", "rex2", "rcso", "gru", "kit", "g01", "g24"];
+/// Listed files besides projects, kits of every family and audio files.
+const EXTENSIONS: [&str; 10] = ["patterntemplate", "rx2", "rex", "rcy", "rex2", "rcso", "gru", "kit", "g01", "g24"];
 
 /// Whether the browser lists a file with extension `e`.
 fn listed(e: &std::ffi::OsStr) -> bool {
     use dreist_formats::profile::{DocKind, doc_kind};
     let e = e.to_string_lossy();
-    matches!(doc_kind(&e), Some(DocKind::Project | DocKind::Kit)) || EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x))
+    matches!(doc_kind(&e), Some(DocKind::Project | DocKind::Kit)) || dreist_engine::audio::is_supported(&e) || EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x))
 }
 
 #[derive(Clone, Debug)]
@@ -1093,8 +1096,19 @@ fn build_column(skin: &mut Skin, host: &mut Ctrl) -> Result<(), EditorError> {
     split.children.push(pane);
     host.children.push(split);
     host.children.push(footer);
+    // The code-drawn lists, list header and path change as a whole when
+    // the folder changes: a repaint touching part of one repaints all of
+    // it once its drawing changed (`optRepaintWhole`).
+    host.walk_mut(&mut |c| {
+        if REPAINT_WHOLE.contains(&c.overload.as_str()) {
+            c.set_attr("optRepaintWhole", "true".into());
+        }
+    });
     Ok(())
 }
+
+/// The browser panels that repaint whole ([`dreist_gui::app::App`]).
+const REPAINT_WHOLE: [&str; 5] = ["BrowserSourceList", "BrowserFileList", "BrowserShortList", "BrowserListHeader", "BrowserPathNavigator"];
 
 /// Remember a footer state.
 fn save_flag(key: &str, on: bool) {
@@ -1919,7 +1933,7 @@ impl Browser {
     /// off, not a file the slicer takes; [re:aeb0c0]).
     fn previews_on_press(&self, en: &Entry) -> bool {
         let ext = en.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        !en.dir && self.preview_mode && !self.auto_load && matches!(ext.as_str(), "wav" | "aif" | "aiff") && !(self.slice_mode && en.path.parent().is_none_or(slicing_allowed))
+        !en.dir && self.preview_mode && !self.auto_load && dreist_engine::audio::is_supported(&ext) && !(self.slice_mode && en.path.parent().is_none_or(slicing_allowed))
     }
 
     #[cfg(test)]
@@ -2069,7 +2083,7 @@ impl Browser {
                     out.push(model.rebuild_command());
                 }
             }
-            "wav" | "aif" | "aiff" if self.slice_mode && en.path.parent().is_none_or(slicing_allowed) => self.slice_request = Some(en.path),
+            e if dreist_engine::audio::is_supported(e) && self.slice_mode && en.path.parent().is_none_or(slicing_allowed) => self.slice_request = Some(en.path),
             e if crate::search::is_audio(e) && self.preview_mode && !self.auto_load => self.preview(&en.path, out),
             e if crate::search::is_audio(e) => {
                 // v1: with alt, the pad's first layer without a sample.
@@ -2892,6 +2906,14 @@ fn is_preset(p: &Path) -> bool {
 #[cfg(test)]
 mod search_tests {
     use super::*;
+
+    #[test]
+    fn compressed_audio_is_listed_as_audio() {
+        for e in ["flac", "OGG", "mp3", "wav", "aif"] {
+            assert!(listed(std::ffi::OsStr::new(e)) && crate::search::is_audio(e), "{e}");
+        }
+        assert!(!listed(std::ffi::OsStr::new("m4a")));
+    }
 
     /// Repro: Drives listed macOS's `/Volumes` only, so it stayed empty on
     /// Linux, where removable drives mount under `/media/<user>`,
