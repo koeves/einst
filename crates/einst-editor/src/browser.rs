@@ -28,6 +28,9 @@ use crate::{EditorError, err};
 pub const CATEGORIES: [&str; 6] = ["Content", "Places", "Drives", "Favourites", "Searches", "Shortlists"];
 pub(crate) const SOURCE_ROW: f32 = 20.0;
 const FILE_ROW: f32 = 25.0;
+/// The name text's left edge in a row, and the sideways scroll step (px).
+const NAME_X: f32 = 26.0;
+const FILE_HSTEP: f32 = 20.0;
 /// The Preview play button's width (v1's 20 px icon).
 const PREVIEW_ICON: f32 = 20.0;
 /// Its red flash: 26 ticks of v1's 30 Hz timer.
@@ -69,6 +72,9 @@ pub fn type_label(path: &Path, dir: bool) -> &'static str {
         "wav" => "Wave",
         "aif" => "AIF",
         "aiff" => "AIFF",
+        "flac" => "FLAC",
+        "ogg" => "Ogg Vorbis",
+        "mp3" => "MP3",
         "rx2" | "rex2" => "REX 2",
         "rex" | "rcy" | "rcso" => "Recycle",
         "mid" => "MIDI",
@@ -140,7 +146,7 @@ fn view_type(e: &Entry) -> Option<usize> {
     }
     let ext = e.path.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
     Some(match ext.as_str() {
-        "wav" | "aif" | "aiff" | "rx2" | "rex" | "rex2" | "rcy" | "rcso" => 0,
+        "wav" | "aif" | "aiff" | "flac" | "ogg" | "mp3" | "rx2" | "rex" | "rex2" | "rcy" | "rcso" => 0,
         "mid" => 7,
         "kit" => 8,
         "g01" => 9,
@@ -205,14 +211,14 @@ fn scroll_thumb(h: f32, n: usize, scroll: usize) -> (f32, f32) {
     (((h - th) * scroll.min(n - vis) as f32 / (n - vis) as f32).round(), th)
 }
 
-/// Listed files besides projects and kits of every family.
-const EXTENSIONS: [&str; 13] = ["wav", "aif", "aiff", "patterntemplate", "rx2", "rex", "rcy", "rex2", "rcso", "gru", "kit", "g01", "g24"];
+/// Listed files besides projects, kits of every family and audio files.
+const EXTENSIONS: [&str; 10] = ["patterntemplate", "rx2", "rex", "rcy", "rex2", "rcso", "gru", "kit", "g01", "g24"];
 
 /// Whether the browser lists a file with extension `e`.
 fn listed(e: &std::ffi::OsStr) -> bool {
     use dreist_formats::profile::{DocKind, doc_kind};
     let e = e.to_string_lossy();
-    matches!(doc_kind(&e), Some(DocKind::Project | DocKind::Kit)) || EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x))
+    matches!(doc_kind(&e), Some(DocKind::Project | DocKind::Kit)) || dreist_engine::audio::is_supported(&e) || EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x))
 }
 
 #[derive(Clone, Debug)]
@@ -293,6 +299,12 @@ pub struct Browser {
     /// release unless it was dragged.
     collapse: Option<usize>,
     scroll: usize,
+    /// The lists' shared sideways offset (px), their last drawn width
+    /// (without the scroll bar) and the widest name of the folder's and
+    /// the shortlist's files, with the listing it was measured for.
+    hscroll: std::cell::Cell<f32>,
+    list_w: std::cell::Cell<f32>,
+    name_w: std::cell::Cell<((usize, usize), f32)>,
     history: Vec<PathBuf>,
     future: Vec<PathBuf>,
     pub(crate) auto_load: bool,
@@ -1093,8 +1105,19 @@ fn build_column(skin: &mut Skin, host: &mut Ctrl) -> Result<(), EditorError> {
     split.children.push(pane);
     host.children.push(split);
     host.children.push(footer);
+    // The code-drawn lists, list header and path change as a whole when
+    // the folder changes: a repaint touching part of one repaints all of
+    // it once its drawing changed (`optRepaintWhole`).
+    host.walk_mut(&mut |c| {
+        if REPAINT_WHOLE.contains(&c.overload.as_str()) {
+            c.set_attr("optRepaintWhole", "true".into());
+        }
+    });
     Ok(())
 }
+
+/// The browser panels that repaint whole ([`dreist_gui::app::App`]).
+const REPAINT_WHOLE: [&str; 5] = ["BrowserSourceList", "BrowserFileList", "BrowserShortList", "BrowserListHeader", "BrowserPathNavigator"];
 
 /// Remember a footer state.
 fn save_flag(key: &str, on: bool) {
@@ -1147,6 +1170,9 @@ impl Browser {
             previews: Default::default(),
             collapse: None,
             scroll: 0,
+            hscroll: Default::default(),
+            list_w: Default::default(),
+            name_w: std::cell::Cell::new(((usize::MAX, 0), 0.0)),
             history: Vec::new(),
             future: Vec::new(),
             // v1's footer states ([re:c28f9b] [re:8aad4c]): Auto load
@@ -1260,6 +1286,7 @@ impl Browser {
             self.saved = true;
             self.selected = None;
             self.scroll = 0;
+            self.hscroll.set(0.0);
             self.multi.clear();
             return;
         }
@@ -1282,6 +1309,7 @@ impl Browser {
         self.search = None;
         self.selected = select.and_then(|s| self.entries.iter().position(|e| e.path == s));
         self.scroll = 0;
+        self.hscroll.set(0.0);
         self.multi.clear();
     }
 
@@ -1861,6 +1889,7 @@ impl Browser {
         }
         self.selected = None;
         self.scroll = 0;
+        self.hscroll.set(0.0);
         self.multi.clear();
     }
 
@@ -1884,6 +1913,7 @@ impl Browser {
         self.saved = false;
         self.selected = None;
         self.scroll = 0;
+        self.hscroll.set(0.0);
         self.multi.clear();
     }
 
@@ -1919,7 +1949,7 @@ impl Browser {
     /// off, not a file the slicer takes; [re:aeb0c0]).
     fn previews_on_press(&self, en: &Entry) -> bool {
         let ext = en.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        !en.dir && self.preview_mode && !self.auto_load && matches!(ext.as_str(), "wav" | "aif" | "aiff") && !(self.slice_mode && en.path.parent().is_none_or(slicing_allowed))
+        !en.dir && self.preview_mode && !self.auto_load && dreist_engine::audio::is_supported(&ext) && !(self.slice_mode && en.path.parent().is_none_or(slicing_allowed))
     }
 
     #[cfg(test)]
@@ -2069,7 +2099,7 @@ impl Browser {
                     out.push(model.rebuild_command());
                 }
             }
-            "wav" | "aif" | "aiff" if self.slice_mode && en.path.parent().is_none_or(slicing_allowed) => self.slice_request = Some(en.path),
+            e if dreist_engine::audio::is_supported(e) && self.slice_mode && en.path.parent().is_none_or(slicing_allowed) => self.slice_request = Some(en.path),
             e if crate::search::is_audio(e) && self.preview_mode && !self.auto_load => self.preview(&en.path, out),
             e if crate::search::is_audio(e) => {
                 // v1: with alt, the pad's first layer without a sample.
@@ -2200,6 +2230,12 @@ impl Browser {
                 }
                 r
             }
+            // A sideways swipe or shift + wheel scrolls long names into view.
+            UiEvent::Wheel { overload, dx, .. } if (overload == "BrowserFileList" || overload == "BrowserShortList") && *dx != 0.0 => {
+                self.hscroll.set(self.hscroll.get() - dx * FILE_HSTEP);
+                self.clamp_hscroll(self.list_w.get());
+                true
+            }
             UiEvent::Wheel { overload, dy, .. } if overload == "BrowserFileList" => {
                 self.scroll_by(-(dy.round() as i32) * 3);
                 true
@@ -2232,7 +2268,7 @@ impl Browser {
                 // [re:b86812]: a press on the selected row's play button
                 // previews the file.
                 let w = app.ctrl(path).map(|c| c.rect.w as f32).unwrap_or(0.0);
-                let name_w = self.columns(w - SLIDER_W as f32).first().map(|c| c.2).unwrap_or(w);
+                let name_w = self.name_end(w - SLIDER_W as f32);
                 let yr = *y - (i - self.scroll) as f32 * FILE_ROW;
                 if let Some(ix) = self.preview_button_x(&self.entries[i], self.selected == Some(i) && self.multi.is_empty(), name_w) {
                     if (ix..ix + PREVIEW_ICON).contains(x) && yr > 1.0 && yr < FILE_ROW {
@@ -2342,7 +2378,7 @@ impl Browser {
             // The column header: sort by the clicked column ([re:0feb7a]).
             UiEvent::Mouse { path, overload, kind: MouseKind::Down, x, .. } if overload == "BrowserListHeader" => {
                 let w = app.ctrl(path).map(|c| c.rect.w as f32).unwrap_or(0.0);
-                if let Some((col, ..)) = self.columns(w).into_iter().find(|(_, cx, cw)| *x >= *cx && *x < cx + cw) {
+                if let Some((col, ..)) = self.shown_columns(w).into_iter().find(|(_, cx, cw)| *x >= *cx && *x < cx + cw) {
                     self.sort_by(col);
                 }
                 true
@@ -2640,7 +2676,9 @@ impl Browser {
                 // (v1's frame has rounded corners, the reference screenshots)
                 p.fill_rounded(RectF::new(1.0, 0.0, w - 2.0, h - 1.0), 3.0, [true; 4], back);
                 p.stroke_rounded(RectF::new(1.5, 0.5, w - 3.0, h - 2.0), 3.0, [true; 4], edge, 1.0);
-                for (col, x, cw) in self.columns(w) {
+                self.measure_names(p, &s.font(ITEM_STYLE));
+                let prev = p.push_clip(p.tx as i32, p.ty as i32, w as i32, h as i32);
+                for (col, x, cw) in self.shown_columns(w) {
                     let title = match col {
                         Column::Name => "Name",
                         Column::Type => "Type",
@@ -2657,6 +2695,7 @@ impl Browser {
                         p.fill_polygon(&tri, text);
                     }
                 }
+                p.pop_clip(prev);
                 true
             }
             "BrowserPathNavigator" => {
@@ -2768,8 +2807,14 @@ impl Browser {
         // Columns line up with the header, which leaves the scroll bar's
         // width free at the right.
         let lw = w - SLIDER_W as f32;
-        let cols = self.columns(lw);
-        let name_w = cols.first().map(|c| c.2).unwrap_or(w);
+        self.measure_names(p, &font);
+        self.list_w.set(lw);
+        self.clamp_hscroll(lw);
+        let cols = self.shown_columns(lw);
+        let (name_x, name_w) = cols.first().map(|c| (c.1, c.2)).unwrap_or((0.0, w));
+        let name_end = self.name_end(lw);
+        // Long names scroll sideways under the scroll bar's column.
+        let prev = p.push_clip(p.tx as i32, p.ty as i32, lw as i32, h as i32);
         // v1 (the reference screenshots): the column dividers run down to
         // the list's foot, under the rows too.
         for &(_, x, _) in cols.iter().skip(1) {
@@ -2802,7 +2847,7 @@ impl Browser {
             let col = if on { sel_text } else { text };
             // The folder icon, or the file's type badge.
             let st = if on { crate::browsericons::SELECTED_STYLE } else { crate::browsericons::STYLE };
-            let icon = RectF::new(3.0, y + 2.0, 20.0, 20.0);
+            let icon = RectF::new(name_x + 3.0, y + 2.0, 20.0, 20.0);
             if en.dir {
                 crate::browsericons::draw(r, p, st, icon, "folder", "");
             } else {
@@ -2822,10 +2867,10 @@ impl Browser {
                     p.fill_polygon(&pts, Colour::rgba(232, 180, 40, 255));
                 }
             }
-            p.text(RectF::new(26.0, y, name_w - 28.0, FILE_ROW - 1.0), &en.name, col, &font, HAlign::Left, VAlign::Center);
+            p.text(RectF::new(name_x + NAME_X, y, name_w - NAME_X - 2.0, FILE_ROW - 1.0), &en.name, col, &font, HAlign::Left, VAlign::Center);
             // [re:b86812]: the play button at the name column's right, and
             // after a press a red triangle over it fading out.
-            if let Some(ix) = self.preview_button_x(en, on, name_w) {
+            if let Some(ix) = self.preview_button_x(en, on, name_end) {
                 p.fill_polygon(&[(ix + 5.0, y + 8.0), (ix + 12.0, y + 12.5), (ix + 5.0, y + 17.0)], col);
                 if let Some((_, t)) = self.preview_flash.as_ref().filter(|(f, _)| *f == en.path) {
                     let ticks = (t.elapsed().as_secs_f32() * 30.0) as u32;
@@ -2839,6 +2884,15 @@ impl Browser {
                 p.text(RectF::new(x + 3.0, y, cw - 4.0, FILE_ROW - 1.0), &t, col, &font, HAlign::Left, VAlign::Center);
             }
         }
+        // A sideways thumb at the foot while the names overflow.
+        let full = self.content_w(lw);
+        if full > lw && lw > 0.0 && !entries.is_empty() {
+            let tw = (lw * lw / full).max(8.0);
+            let tx = self.hscroll.get() / (full - lw) * (lw - tw);
+            let thumb = crate::front::colour_or(s, SCROLL_STYLE, "colFill", text);
+            p.fill_rounded(RectF::new(tx + 1.0, h - 6.0, tw - 2.0, 5.0), 2.0, [true; 4], thumb);
+        }
+        p.pop_clip(prev);
         // v1 always shows the scroll bar in the slider column: a 7 px
         // light track, the navy thumb filling it while every row fits.
         let (track, thumb) = (crate::front::colour_or(s, SCROLL_STYLE, "colAltFill", Colour::TRANSPARENT), crate::front::colour_or(s, SCROLL_STYLE, "colFill", text));
@@ -2878,6 +2932,63 @@ impl Browser {
         true
     }
 
+    /// The shortlist's files (by path), as listed under the folder's.
+    fn short_files(&self) -> &[PathBuf] {
+        self.shortlist.as_ref().and_then(|n| self.shortlists.iter().find(|(s, _)| s == n)).map(|(_, f)| f.as_slice()).unwrap_or_default()
+    }
+
+    /// Measure the widest name of both lists when their files changed.
+    fn measure_names(&self, p: &mut Painter, font: &dreist_gui::style::FontSpec) {
+        let short = self.short_files();
+        let names = |n: usize| self.entries.iter().map(|e| e.name.len()).sum::<usize>() + n;
+        let key = (self.entries.len() + short.len(), names(short.iter().map(|f| f.as_os_str().len()).sum()));
+        if self.name_w.get().0 == key {
+            return;
+        }
+        let mut w = self.entries.iter().map(|e| p.fonts.measure(font, &e.name).0).fold(0.0, f32::max);
+        for f in short {
+            w = w.max(p.fonts.measure(font, &f.file_name().unwrap_or_default().to_string_lossy()).0);
+        }
+        self.name_w.set((key, w));
+    }
+
+    /// The lists' full width for a view `lw` wide: the widest name with
+    /// room for the play button, and the shown columns, at least `lw`.
+    fn content_w(&self, lw: f32) -> f32 {
+        let mut full = NAME_X + self.name_w.get().1 + PREVIEW_ICON + 4.0;
+        if self.show_type {
+            full += COLUMN_W;
+        }
+        if self.show_size {
+            full += COLUMN_W;
+        }
+        full.max(lw)
+    }
+
+    /// Keep the sideways offset within the names for a view `lw` wide.
+    fn clamp_hscroll(&self, lw: f32) {
+        self.hscroll.set(self.hscroll.get().clamp(0.0, (self.content_w(lw) - lw).max(0.0)));
+    }
+
+    /// The columns as shown in a view `lw` wide: laid out over the full
+    /// width and moved by the sideways offset.
+    fn shown_columns(&self, lw: f32) -> Vec<(Column, f32, f32)> {
+        let off = self.hscroll.get();
+        self.columns(self.content_w(lw)).into_iter().map(|(c, x, w)| (c, x - off, w)).collect()
+    }
+
+    /// The name column's right edge in view: the play button stays
+    /// there while the names scroll.
+    fn name_end(&self, lw: f32) -> f32 {
+        self.shown_columns(lw).first().map(|c| (c.1 + c.2).min(lw)).unwrap_or(lw)
+    }
+
+    /// Lists' sideways offset (px).
+    #[cfg(test)]
+    pub fn hscroll(&self) -> f32 {
+        self.hscroll.get()
+    }
+
     pub fn scroll_by(&mut self, rows: i32) {
         let max = self.entries.len().saturating_sub(1);
         self.scroll = (self.scroll as i32 + rows).clamp(0, max as i32) as usize;
@@ -2892,6 +3003,14 @@ fn is_preset(p: &Path) -> bool {
 #[cfg(test)]
 mod search_tests {
     use super::*;
+
+    #[test]
+    fn compressed_audio_is_listed_as_audio() {
+        for e in ["flac", "OGG", "mp3", "wav", "aif"] {
+            assert!(listed(std::ffi::OsStr::new(e)) && crate::search::is_audio(e), "{e}");
+        }
+        assert!(!listed(std::ffi::OsStr::new("m4a")));
+    }
 
     /// Repro: Drives listed macOS's `/Volumes` only, so it stayed empty on
     /// Linux, where removable drives mount under `/media/<user>`,

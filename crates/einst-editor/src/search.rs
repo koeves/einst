@@ -49,7 +49,7 @@ pub(crate) fn atof(s: &str) -> f32 {
 
 /// [re:4e4543].
 pub fn is_audio(ext: &str) -> bool {
-    ["wav", "aif", "aiff", "rcy", "rx2", "rex", "rex2", "rcso", "sampler"].iter().any(|x| ext.eq_ignore_ascii_case(x))
+    dreist_engine::audio::is_supported(ext) || ["rcy", "rx2", "rex", "rex2", "rcso", "sampler"].iter().any(|x| ext.eq_ignore_ascii_case(x))
 }
 
 /// [re:d169a7].

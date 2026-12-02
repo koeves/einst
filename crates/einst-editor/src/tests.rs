@@ -821,7 +821,7 @@ fn pattern_export_renders_the_engine_pattern() {
     crate::app::test_setup();
     let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
     ed.patmenu.export = true;
-    ed.handle(&UiEvent::Wheel { path: vec![], overload: String::new(), dy: 0.0 });
+    ed.handle(&UiEvent::Wheel { path: vec![], overload: String::new(), dy: 0.0, dx: 0.0 });
     let cmds = ed.take_commands();
     assert!(cmds.iter().any(|c| matches!(c, Command::Play(false))));
     let e = ed.model.engine;
@@ -2744,7 +2744,7 @@ fn effect_chain_shows_four_of_six_slots_and_scrolls() {
     assert!(ed.app.ctrl(&row).unwrap().children.iter().all(|s| s.find("EffectTypeCombo").is_some_and(|c| c.text == "No Effect")));
     // The wheel scrolls by a slot; the slot bar reveals the slot pressed.
     let slot0 = [row.clone(), vec![0]].concat();
-    ed.handle(&UiEvent::Wheel { path: slot0, overload: "EditorEffectPanel".into(), dy: -1.0 });
+    ed.handle(&UiEvent::Wheel { path: slot0, overload: "EditorEffectPanel".into(), dy: -1.0, dx: 0.0 });
     assert_eq!(ed.app.ctrl(&row).unwrap().rect.x, -slot_w);
     let bar = [page.clone(), ed.app.ctrl(&page).unwrap().path_of("ScrollBar").expect("slot bar")].concat();
     let w = ed.app.ctrl(&bar).unwrap().rect.w as f32;
@@ -3285,6 +3285,34 @@ pub(crate) fn browser_list(ed: &mut Editor, dir: &std::path::Path) -> Option<Vec
         None
     }
     by(&ed.app.root, &mut Vec::new())
+}
+
+#[test]
+fn browser_long_names_scroll_sideways() {
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    let dir = std::env::temp_dir().join(format!("einst-hscroll-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{}.wav", "a very long sample name ".repeat(8))), b"").unwrap();
+    let Some(list) = browser_list(&mut ed, &dir) else { return };
+    let _ = ed.render_frame(1.0);
+    let side = |ed: &mut Editor, dy: f32, dx: f32| {
+        ed.handle(&UiEvent::Wheel { path: list.clone(), overload: "BrowserFileList".into(), dy, dx });
+        ed.browser.as_ref().unwrap().hscroll()
+    };
+    // A plain wheel scrolls rows only; a sideways one brings the name's
+    // end into view and stops there.
+    assert_eq!(side(&mut ed, -1.0, 0.0), 0.0);
+    let x = side(&mut ed, -2.0, -2.0);
+    assert!(x > 0.0);
+    let end = side(&mut ed, -1000.0, -1000.0);
+    assert!(end > x && end < 2000.0, "{end}");
+    assert_eq!(side(&mut ed, 1000.0, 1000.0), 0.0);
+    // A new folder starts at the left.
+    side(&mut ed, -2.0, -2.0);
+    ed.browser.as_mut().unwrap().browse(std::env::temp_dir());
+    assert_eq!(ed.browser.as_ref().unwrap().hscroll(), 0.0);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A preview test folder with two short WAVs (`a.wav` 300 frames, `b.wav` 200).
@@ -5028,4 +5056,28 @@ fn unsaved_project_finds_layer_samples() {
     assert!(crate::browser::load_sample_into_layer(&mut model, 0, 0, 0, &f));
     assert_eq!(model.layer_sample(0, 0, 0), Some(f));
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The browser's code-drawn lists, header and path repaint whole when a
+/// repaint touches part of them after their drawing changed; the pattern
+/// grid repaints only its playhead columns.
+#[test]
+fn browser_lists_repaint_whole() {
+    crate::app::test_setup();
+    let ed = Editor::new(dreist_gui::skin::default_theme(), crate::model::Model::new(crate::project::new_document())).expect("editor");
+    let mut found = Vec::new();
+    fn walk(c: &dreist_gui::ctrl::Ctrl, found: &mut Vec<(String, bool)>) {
+        if c.overload.starts_with("Browser") || c.overload == "PatternGrid" {
+            found.push((c.overload.clone(), c.attr("optRepaintWhole") == Some("true")));
+        }
+        for k in &c.children {
+            walk(k, found);
+        }
+    }
+    walk(&ed.app.root, &mut found);
+    for (name, on) in &found {
+        let want = ["BrowserSourceList", "BrowserFileList", "BrowserShortList", "BrowserListHeader", "BrowserPathNavigator"].contains(&name.as_str());
+        assert_eq!(*on, want, "{name}");
+    }
+    assert!(found.iter().filter(|(_, on)| *on).count() >= 5, "{found:?}");
 }

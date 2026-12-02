@@ -75,7 +75,7 @@ fn convert(n: &Node) -> Option<Node> {
 
 /// Same element with `Ver` dropped and output names rewritten.
 fn copy(n: &Node) -> Node {
-    let mut out = Node { class: n.class.clone(), name: n.name.clone(), version: n.version, attrs: Vec::new(), children: Vec::new() };
+    let mut out = Node { class: n.class.clone(), name: n.name.clone(), version: n.version, attrs: Vec::new(), text: n.text.clone(), children: Vec::new() };
     for (k, v) in &n.attrs {
         match k.as_str() {
             "Ver" | "FileMarkerVersion" => {}
@@ -131,7 +131,7 @@ fn audio_files(n: &Node) -> Node {
 /// routing depths, which the engine carries after them (v1 voices read
 /// them, v2's ignore them).
 fn step(n: &Node) -> Node {
-    let mut out = Node { class: n.class.clone(), name: n.name.clone(), version: None, attrs: Vec::new(), children: Vec::new() };
+    let mut out = Node { class: n.class.clone(), name: n.name.clone(), version: None, attrs: Vec::new(), text: None, children: Vec::new() };
     for (k, v) in &n.attrs {
         if k == "State" || step_lane_index(k).is_some() {
             out.set(k, v);
