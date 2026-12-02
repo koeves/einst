@@ -143,7 +143,11 @@ impl Default for EinstPlugin {
 
 impl Drop for EinstPlugin {
     fn drop(&mut self) {
-        // The next instance reports to the diagnostics log.
+        // No thread of this plugin may outlive it: the host can unload the
+        // library next.
+        self.bridge.stop();
+        // The next instance reports to the diagnostics log (the last one
+        // stops the log's thread).
         dreist_engine::diag::release(self.diag_id);
     }
 }
