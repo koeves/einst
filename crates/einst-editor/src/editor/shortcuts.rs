@@ -115,6 +115,7 @@ impl Editor {
             menu(ed, "LoadButton", 0);
         };
         match id {
+            accel::NEW_PRESET => self.new_preset(),
             0x16a => {
                 self.main_action(&[], crate::editor::tools_menu::MainAction::Preferences);
             }
