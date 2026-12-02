@@ -39,6 +39,8 @@ Download the archive for your system from the [latest release](https://github.co
 | Windows | 10+, x64 | `Einst-<tag>-Windows.zip` |
 | Linux | x86_64, glibc 2.39+, X11 or XWayland | `Einst-<tag>-Linux.tar.gz` |
 
+- **Check a download**: `sha256sum -c SHA256SUMS --ignore-missing`, or `gh attestation verify <archive> -R koeves/einst`.
+
 ### macOS
 
 ```bash
