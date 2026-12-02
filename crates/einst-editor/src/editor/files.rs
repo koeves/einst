@@ -33,6 +33,8 @@ impl Editor {
         match ev {
             UiEvent::Clicked { path, name, .. } if name == "LoadButton" => {
                 let items = vec![
+                    ("New preset".to_string(), FileAction::NewPreset),
+                    (String::new(), FileAction::None),
                     ("Load preset".to_string(), FileAction::OpenPreset),
                     ("Load engine".into(), FileAction::Open(Part::Engine(e))),
                     ("Load kit".into(), FileAction::Open(Part::Kit(e))),
@@ -143,14 +145,17 @@ impl Editor {
                 self.save_pattern_midi(&f);
             }
             FileAction::SavePreset { as_new } => {
-                let target = if as_new { None } else { self.project_path.clone() };
-                let target = target.or_else(|| self.dialog(Dialog::SaveProject));
-                if let Some(f) = target {
-                    let f = if f.extension().is_none() { f.with_extension(dreist_formats::profile::get().save.project) } else { f };
-                    if self.save_to(&f) && !cfg!(test) {
-                        add_recent_preset(&f);
-                    }
+                self.save_preset(as_new);
+            }
+            FileAction::NewPreset => {
+                self.new_preset();
+                return self.app.menu.is_none();
+            }
+            FileAction::New { save } => {
+                if save && !self.save_preset(false) {
+                    return false;
                 }
+                return self.main_action(anchor, crate::editor::tools_menu::MainAction::ConfirmReset);
             }
             FileAction::Save { part, as_new } => {
                 let (ext, ..) = part.file_type();
@@ -424,6 +429,32 @@ impl Editor {
         ok
     }
 
+    /// Save preset: the preset's file, or the one the dialog names;
+    /// whether it was saved.
+    fn save_preset(&mut self, as_new: bool) -> bool {
+        let target = if as_new { None } else { self.project_path.clone() };
+        let Some(f) = target.or_else(|| self.dialog(Dialog::SaveProject)) else { return false };
+        let f = if f.extension().is_none() { f.with_extension(dreist_formats::profile::get().save.project) } else { f };
+        let saved = self.save_to(&f);
+        if saved && !cfg!(test) {
+            add_recent_preset(&f);
+        }
+        saved
+    }
+
+    /// New Preset: with unsaved changes, first the question (Save, Don't
+    /// Save, Cancel) on the LOAD button; then as Reset (without its own
+    /// question).
+    pub fn new_preset(&mut self) {
+        if !self.history.is_modified() {
+            self.main_action(&[], crate::editor::tools_menu::MainAction::ConfirmReset);
+            return;
+        }
+        let anchor = front::path_in(&self.app.root, "UtilityControls", "LoadButton").unwrap_or_default();
+        let actions = [FileAction::None, FileAction::None, FileAction::New { save: true }, FileAction::New { save: false }, FileAction::None];
+        self.show_file_menu(&anchor, unsaved::items().into_iter().zip(actions).collect());
+    }
+
     /// Save the document (collecting samples) and adopt the saved copy.
     pub fn save_to(&mut self, path: &std::path::Path) -> bool {
         match project::save(&self.model.doc, self.model.samples.as_deref(), path, project::embed_samples()) {
@@ -433,6 +464,7 @@ impl Editor {
                 self.model.name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
                 self.project_path = Some(path.to_path_buf());
                 self.outbox.push(Command::Saved(path.to_path_buf()));
+                self.history.mark_saved();
                 self.sync();
                 true
             }
@@ -443,6 +475,7 @@ impl Editor {
     /// Replace the document with a newly opened project.
     pub fn open_document(&mut self, doc: dreist_formats::Node, samples: Option<std::path::PathBuf>, name: Option<String>) {
         self.history.clear();
+        self.history.mark_saved();
         self.set_document(doc);
         self.model.samples = samples;
         self.model.name = name;

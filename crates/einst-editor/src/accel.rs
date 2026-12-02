@@ -113,7 +113,13 @@ pub const TABLE: &[Accel] = &[
     a(0x20, "7", N, "Engine Mixer", Action::View(crate::front::ENGINE_MIXER_PAGE)),
     a(0x21, "8", N, "Global Mixer", Action::View(crate::front::GLOBAL_MIXER_PAGE)),
     a(0x22, "9", N, "Sampler", Action::View(crate::front::SAMPLER_PAGE)),
+    a(NEW_PRESET_ID, "n", C, "New Preset", Action::Editor(NEW_PRESET)),
 ];
+
+/// New Preset (the port's own; v1 resets from its main menu): its entry id
+/// and editor message.
+pub const NEW_PRESET_ID: u32 = 0x40;
+pub const NEW_PRESET: u32 = 0x1000;
 
 /// Menu items without a key (File menu): id, title, editor
 /// message (functions 4–8, 11, 12, 15–20).
@@ -130,7 +136,7 @@ use Menu::{Item as I, Separator as Sep};
 /// The standalone's menus (File, Edit, Browser, Transport, View;
 /// Preferences sits in the app menu).
 pub const MENUS: &[(&str, &[Menu])] = &[
-    ("File", &[I(0x01), I(0x02), I(0x03), Sep, I(0x04), I(0x05), I(0x06)]),
+    ("File", &[I(NEW_PRESET_ID), Sep, I(0x01), I(0x02), I(0x03), Sep, I(0x04), I(0x05), I(0x06)]),
     ("Edit", &[I(0x08), I(0x09), Sep, I(0x0b), I(0x0a)]),
     ("Browser", &[I(0x13), I(0x14), I(0x15), I(0x16), I(0x17), I(0x18), I(0x19)]),
     ("Transport", &[I(0x0c), I(0x0d), I(0x0e), I(0x0f), I(0x10), I(0x11), I(0x12)]),
