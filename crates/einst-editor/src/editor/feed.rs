@@ -227,6 +227,7 @@ impl Editor {
         for w in writes {
             dreist_engine::engine::doc::write_step(&mut self.model.doc, w.engine, w.pattern, w.track, w.step, &w.data);
         }
+        self.history.mark_modified();
         self.sync();
     }
 

@@ -5,7 +5,7 @@
 
 mod accel;
 pub use dreist_editor_core::{command, options, uistate};
-use dreist_editor_core::{fxtext, swing, tabs, timeline, transmodvis, undo};
+use dreist_editor_core::{fxtext, swing, tabs, timeline, transmodvis, undo, unsaved};
 pub mod app;
 pub mod browser;
 pub mod browsericons;
@@ -131,6 +131,8 @@ enum FileAction {
     SaveMidi,
     OpenMidi,
     ToggleEmbedSamples,
+    // New Preset after the unsaved-changes question: save first or not.
+    New { save: bool },
 }
 
 /// [re:b86a03] [re:2761f5]: five entries,
