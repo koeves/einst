@@ -33,6 +33,8 @@ impl Editor {
         match ev {
             UiEvent::Clicked { path, name, .. } if name == "LoadButton" => {
                 let items = vec![
+                    ("New preset".to_string(), FileAction::NewPreset),
+                    (String::new(), FileAction::None),
                     ("Load preset".to_string(), FileAction::OpenPreset),
                     ("Load engine".into(), FileAction::Open(Part::Engine(e))),
                     ("Load kit".into(), FileAction::Open(Part::Kit(e))),
@@ -144,6 +146,10 @@ impl Editor {
             }
             FileAction::SavePreset { as_new } => {
                 self.save_preset(as_new);
+            }
+            FileAction::NewPreset => {
+                self.new_preset();
+                return self.app.menu.is_none();
             }
             FileAction::New { save } => {
                 if save && !self.save_preset(false) {

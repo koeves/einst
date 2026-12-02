@@ -133,6 +133,7 @@ enum FileAction {
     ToggleEmbedSamples,
     // New Preset after the unsaved-changes question: save first or not.
     New { save: bool },
+    NewPreset,
 }
 
 /// [re:b86a03] [re:2761f5]: five entries,
