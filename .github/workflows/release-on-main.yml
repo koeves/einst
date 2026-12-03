@@ -69,6 +69,8 @@ jobs:
       upload: true
     permissions:
       contents: write
+      id-token: write # release.yml's publish job: the attestation's signing certificate
+      attestations: write
       pull-requests: write # release.yml -> commits.yml (release-version)
 
   issues:
