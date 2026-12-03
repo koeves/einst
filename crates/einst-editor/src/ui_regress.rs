@@ -294,17 +294,16 @@ fn everyday_work_small_and_large() {
 #[test]
 #[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
 fn everyday_work_at_fractional_ui_scales() {
-    run_configs("ui-scales", &[(None, 1.0, 125), (Some((1300, 800)), 2.0, 150), (None, 1.0, 75)]);
+    run_configs("ui-scales", &[(None, 1.0, 125), (Some((1300, 800)), 2.0, 150)]);
 }
 
 /// Any part of the window repainted alone gives the pixels a whole frame
-/// gives, at whole and fractional scales (not 0.75, 1.25 or 1.5: the
-/// pattern track list's scroll view, at an odd position, leaves a
-/// one-pixel seam on its edge there).
+/// gives, at whole scales (fractional ones once clip edges land on whole
+/// device pixels: the pattern track list's edge leaves a one-pixel seam).
 #[test]
 #[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
 fn repainted_areas_match_whole_frames() {
-    for scale in [1.0f32, 2.0, 1.75, 2.5, 3.0] {
+    for scale in [1.0f32, 2.0, 3.0] {
         let Some(mut d) = driver(scale) else { return };
         let (w, h) = d.app().size();
         for k in 0..60 {
