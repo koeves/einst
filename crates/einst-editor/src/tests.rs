@@ -4321,6 +4321,9 @@ fn pen_tool_right_click_opens_the_track_menu() {
     assert_eq!(items.first().map(String::as_str), Some("Pen Tool"), "{items:?}");
     assert!(items.iter().any(|i| i == "Delete"), "the step under the mouse is on");
     assert!(items.iter().any(|i| i == "Clear track"));
+    // Sized to its items, not to the grid.
+    let (mw, gw) = (ed.app.menu.as_ref().unwrap().w, ed.app.ctrl(&gp).unwrap().rect.w as f32);
+    assert!(mw < 300.0 && mw < gw / 2.0, "menu {mw} wide, grid {gw}");
     assert!(!ed.take_commands().iter().any(|c| matches!(c, Command::Message(m) if m.kind == id::SET_STEP_OFF)), "no delete");
     assert_eq!(ed.model.pad[ed.model.engine], 3, "the track's pad is selected");
     // The menu acts on that track: Clear track.
@@ -5297,4 +5300,55 @@ fn song_part_drags_past_the_edges_leave_nothing_behind() {
         let p = s.tracks.iter().flatten().next().unwrap();
         px = bx + ((p.start + p.length / 2.0) * 16.0) as f32;
     }
+}
+
+/// A right click anywhere, on every page: a menu for a large area (a grid,
+/// a list, the song or a mixer body) opens at the pointer, sized to its
+/// items, and no right-click menu is wider than 400 px.
+#[test]
+fn right_click_menus_open_at_the_pointer() {
+    use dreist_gui::app::MouseButton;
+    crate::app::test_setup();
+    let mut ed = demo_editor("Presets/Hollow.geist").unwrap_or_else(|| Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())).unwrap());
+    let mut bad = Vec::new();
+    let mut seen = 0;
+    for (tab, utility) in [(0, 0), (1, 1), (2, 0), (3, 0), (4, 0), (5, 0), (6, 0)] {
+        ed.model.editor_tab = tab;
+        ed.model.utility_tab = utility;
+        ed.sync();
+        let _ = ed.render(1.0);
+        let (rw, rh) = ed.app.size();
+        for y in (4..rh).step_by(19) {
+            for x in (4..rw).step_by(23) {
+                let (px, py) = (x as f32, y as f32);
+                for e in ed.app.mouse_move(px, py) {
+                    ed.handle(&e);
+                }
+                for e in ed.app.mouse_down(MouseButton::Right) {
+                    ed.handle(&e);
+                }
+                for e in ed.app.mouse_up(MouseButton::Right) {
+                    ed.handle(&e);
+                }
+                let _ = ed.take_commands();
+                let Some(m) = ed.app.menu.take() else { continue };
+                seen += 1;
+                let anchor = ed.app.ctrl(&m.anchor).cloned().unwrap_or_default();
+                let at = dreist_gui::app::menu_origin((px, py), (m.w, m.height()), (rw as f32, rh as f32));
+                let wide = m.w > 400.0;
+                let away = dreist_gui::app::menu_at_pointer(&anchor) && (m.x, m.y) != at;
+                if wide || away {
+                    bad.push(format!("tab {tab} at ({x},{y}): menu {:?} {}x? at ({},{}) for {} {:?} {:?}", m.items.first(), m.w, m.x, m.y, anchor.name, anchor.class, anchor.rect));
+                }
+                // Out of any modal state the menu left.
+                for e in ed.app.mouse_move(1.0, 1.0) {
+                    ed.handle(&e);
+                }
+                ed.sync();
+            }
+        }
+    }
+    assert!(seen > 0, "no right click opened a menu");
+    bad.dedup_by(|a, b| a.split(": ").nth(1) == b.split(": ").nth(1));
+    assert!(bad.is_empty(), "{} menus:\n{}", bad.len(), bad.join("\n"));
 }
