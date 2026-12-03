@@ -37,11 +37,17 @@ dreist-commons' hooks: `crates/einst` holds the app profile (`dreist_formats::pr
 ## Build
 
     cargo test --workspace
+    cargo test --release -p einst-editor --lib ui_walk -- --ignored   # UI walk (CI job `ui`)
     cargo clippy --workspace --all-targets --features einst-plugin/standalone -- -D warnings
     cargo fmt --all --check
     scripts/build.sh          # target/bundled/Einst.{vst3,clap,app} for this Mac; --arch arm64|x86_64|universal
     python3 tools/plugincheck.py target/bundled/Einst.clap/Contents/MacOS/Einst target/bundled/Einst.vst3/Contents/MacOS/Einst
     tools/editorhost.sh target/bundled/Einst.clap target/bundled/Einst.vst3 ../dreist/target/bundled/Dreist.clap
+
+The UI walk (`dreist_gui::uitest`) hovers, right-clicks, clicks and drags every editor page on a grid of
+points and fails when a partial frame differs from a full render or a large area's menu opens away from
+the pointer or wider than 400 px. It runs on pull requests that are ready for review; `DREIST_UI_WALK=song,pads`
+limits it to some pages.
 
 Debug runs of the standalone (`dreist_engine::diag`; README "Debug runs") drive playback tests
 without clicking: `einst --debug --debug-json --play <project> --until-end --fail-on-late 0`.

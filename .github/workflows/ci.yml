@@ -5,6 +5,8 @@ name: CI
 on:
   pull_request:
     branches: [dev, main]
+    # ready_for_review: the UI walk runs when a draft is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
   workflow_call:
 
@@ -62,6 +64,32 @@ jobs:
             code=false
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
+
+  ui:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && !github.event.pull_request.draft
+    # The UI regression walk (crates/einst-editor/src/ui_walk.rs): every
+    # editor page hovered, right-clicked, clicked and dragged, each frame
+    # checked against a full render, menus checked for place and width.
+    # Pull requests that are ready for review, not drafts.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: System packages
+        run: |
+          # The runners' mirror first, then the main Ubuntu archive: either one is sometimes down.
+          install() { sudo apt-get -o Acquire::Retries=3 update && sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libjack-jackd2-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-icccm4-dev libxcb-dri2-0-dev libxcursor-dev libgl1-mesa-dev xvfb; }
+          if ! install; then
+            sudo sed -i -e 's|mirror+file:/etc/apt/apt-mirrors.txt|http://archive.ubuntu.com/ubuntu/|g' \
+              -e 's|http://azure.archive.ubuntu.com/ubuntu|http://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources
+            install
+          fi
+      - name: UI walk
+        run: xvfb-run -a cargo test --locked --release -p einst-editor --lib ui_walk -- --ignored
 
   macos:
     needs: changes
