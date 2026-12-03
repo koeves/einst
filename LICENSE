@@ -29,4 +29,4 @@ Artwork
 Factory data
   assets/factory holds the original instrument's factory effect presets,
   effect chains and pattern and swing templates, bundled as they are. They
-  are not covered by the licences above; this repository is private.
+  are not covered by the licences above.
