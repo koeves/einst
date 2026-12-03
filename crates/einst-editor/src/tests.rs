@@ -1801,7 +1801,9 @@ fn file_menu_parts_save_and_open() {
     let items = ed.app.menu.as_ref().unwrap().items.clone();
     assert_eq!(
         items,
-        ["Load preset", "Load engine", "Load kit", "Load pad", "Load pattern bank", "Load pattern", "Load pattern from MIDI", "Load mappings", "Load Guru... ▸"].map(String::from).to_vec()
+        ["New preset", "", "Load preset", "Load engine", "Load kit", "Load pad", "Load pattern bank", "Load pattern", "Load pattern from MIDI", "Load mappings", "Load Guru... ▸"]
+            .map(String::from)
+            .to_vec()
     );
     ed.app.menu = None;
     save_menu(&mut ed);

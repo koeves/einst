@@ -19,7 +19,7 @@ enum Question {
 
 impl Editor {
     /// The master section's LOAD and SAVE menus ([re:be6692]
-    /// [re:d52ca7]): LOAD has Load preset, engine, kit, pad, pattern bank,
+    /// [re:d52ca7]): LOAD has New preset (port), then Load preset, engine, kit, pad, pattern bank,
     /// pattern, pattern from MIDI, mappings and Load Guru... ▸ (Preset, Kit,
     /// Pattern, Pattern Bank); SAVE has Save preset, current engine, kit,
     /// current pad, pattern bank, current pattern, current pattern as MIDI,
