@@ -49,7 +49,10 @@ pub struct Bridge {
     pub built: AtomicU64,
     request: Mutex<Option<(u64, Node, Option<PathBuf>)>>,
     wake: Condvar,
-    worker: OnceLock<()>,
+    /// The worker thread, until [`Bridge::stop`] joins it.
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The plugin is gone: no worker runs or starts.
+    stopped: std::sync::atomic::AtomicBool,
     /// Decoded samples shared between rebuilds.
     pub cache: Arc<Mutex<dreist_engine::audio::SampleCache>>,
     /// Sample rate (f32 bits) for rebuilds.
@@ -109,10 +112,26 @@ impl Bridge {
     }
 
     fn ensure_worker(self: &Arc<Self>) {
-        self.worker.get_or_init(|| {
+        let mut w = lock(&self.worker);
+        if w.is_none() && !self.stopped.load(Ordering::Acquire) {
             let me = Arc::downgrade(self);
-            let _ = std::thread::Builder::new().name("rebuild".into()).spawn(move || worker(me));
-        });
+            *w = std::thread::Builder::new().name("rebuild".into()).spawn(move || worker(me)).ok();
+        }
+    }
+
+    /// The plugin goes away: end the worker and wait for it (a host may
+    /// unload the library right after, and the thread would run code that
+    /// is gone). An open editor's later rebuilds start none.
+    pub fn stop(&self) {
+        {
+            let _request = lock(&self.request);
+            self.stopped.store(true, Ordering::Release);
+            self.wake.notify_all();
+        }
+        let handle = lock(&self.worker).take();
+        if let Some(t) = handle.filter(|t| t.thread().id() != std::thread::current().id()) {
+            let _ = t.join();
+        }
     }
 
     /// With no editor open, what the engine changed in the document (steps
@@ -213,6 +232,9 @@ impl Bridge {
 fn worker(bridge: Weak<Bridge>) {
     loop {
         let Some(me) = bridge.upgrade() else { return };
+        if me.stopped.load(Ordering::Acquire) {
+            return;
+        }
         let retired: Vec<Box<Dreist>> = lock(&me.retired).drain(..).collect();
         drop(retired);
         if lock(&me.state).spare_take.is_none() {
@@ -233,9 +255,9 @@ fn worker(bridge: Weak<Bridge>) {
             continue;
         }
         // Woken by a request; otherwise a periodic sweep (the plugin's
-        // drop ends the loop within one).
+        // drop ends it at once).
         let guard = lock(&me.request);
-        if guard.is_none() {
+        if guard.is_none() && !me.stopped.load(Ordering::Acquire) {
             let _ = me.wake.wait_timeout(guard, std::time::Duration::from_millis(100));
         }
     }

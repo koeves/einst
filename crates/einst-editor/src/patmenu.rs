@@ -126,6 +126,9 @@ pub struct PatMenu {
     pub editor: Option<EditorRequest>,
     /// The pattern editor's step clipboard holds steps (set by the editor).
     pub steps_copied: bool,
+    /// The open menu came from a click inside the grid: it and its sub
+    /// menus open at the pointer, sized to their items.
+    at_pointer: bool,
 }
 
 impl PatMenu {
@@ -166,10 +169,15 @@ impl PatMenu {
         let labels = items.iter().map(|(s, _, on)| if *on || s.is_empty() { s.clone() } else { format!("({s})") }).collect();
         let actions = items.into_iter().map(|(_, a, on)| if on { a } else { Action::None }).collect();
         self.open = Some((index, actions, anchor.to_vec()));
-        app.open_menu(anchor, labels, None);
+        if self.at_pointer {
+            app.open_menu_at_pointer(anchor, labels, None);
+        } else {
+            app.open_menu(anchor, labels, None);
+        }
     }
 
     fn pattern_menu(&mut self, app: &mut App, anchor: &[usize], model: &Model, clip: &Clipboard, p: usize) {
+        self.at_pointer = false;
         let e = model.engine;
         let sep = || (String::new(), Action::None, true);
         // v1's list ([re:00b273]).
@@ -243,6 +251,7 @@ impl PatMenu {
             sep(),
             ("Insert ▸".into(), Action::InsertMenu, !tl),
         ];
+        self.at_pointer = step.is_some();
         self.show(app, anchor, t, items);
     }
 
