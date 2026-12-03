@@ -4321,6 +4321,9 @@ fn pen_tool_right_click_opens_the_track_menu() {
     assert_eq!(items.first().map(String::as_str), Some("Pen Tool"), "{items:?}");
     assert!(items.iter().any(|i| i == "Delete"), "the step under the mouse is on");
     assert!(items.iter().any(|i| i == "Clear track"));
+    // Sized to its items, not to the grid.
+    let (mw, gw) = (ed.app.menu.as_ref().unwrap().w, ed.app.ctrl(&gp).unwrap().rect.w as f32);
+    assert!(mw < 300.0 && mw < gw / 2.0, "menu {mw} wide, grid {gw}");
     assert!(!ed.take_commands().iter().any(|c| matches!(c, Command::Message(m) if m.kind == id::SET_STEP_OFF)), "no delete");
     assert_eq!(ed.model.pad[ed.model.engine], 3, "the track's pad is selected");
     // The menu acts on that track: Clear track.
