@@ -1,0 +1,398 @@
+//! UI regression suite: the editor driven through the window's pointer and
+//! key calls, every frame checked against a complete fresh frame
+//! (`dreist_gui::uicheck`). Runs on synthetic content, so it needs no
+//! factory content and runs in CI.
+
+use crate::Editor;
+use crate::model::Model;
+use dreist_gui::Ctrl;
+use dreist_gui::app::{App, UiEvent};
+use dreist_gui::keys::Target;
+use dreist_gui::tiny_skia::Pixmap;
+use dreist_gui::uicheck::{Driver, Subject};
+
+/// The editor as the window host drives it (`window::Hosted`): commands go
+/// out after each event and each frame. With `playing`, each frame moves
+/// the playhead a step, as the engine's feed does.
+struct Hosted {
+    ed: Editor,
+    playing: bool,
+    step: u32,
+}
+
+impl Target for Hosted {
+    fn app(&mut self) -> &mut App {
+        &mut self.ed.app
+    }
+    fn event(&mut self, ev: &UiEvent) {
+        self.ed.handle(ev);
+        let _ = self.ed.take_commands();
+    }
+}
+
+impl Subject for Hosted {
+    fn frame(&mut self) {
+        self.ed.poll_waveforms();
+        let _ = self.ed.take_commands();
+        if self.playing {
+            self.step = (self.step + 1) % 16;
+            self.ed.set_playback(true, [Some(self.step); 8], Some(self.step as f64 / 4.0));
+        }
+    }
+    fn render(&mut self, scale: f32) -> &Pixmap {
+        self.ed.render_frame(scale)
+    }
+}
+
+fn driver(scale: f32) -> Option<Driver<Hosted>> {
+    crate::app::test_setup();
+    let ed = Editor::new(dreist_gui::skin::default_theme(), Model::new(crate::project::new_document())).ok()?;
+    Some(Driver::new(Hosted { ed, playing: false, step: 0 }, scale))
+}
+
+/// Controls a sweep leaves alone: the rhythm insert menu is taller than
+/// the smallest window (menus do not scroll yet).
+fn skip(c: &Ctrl) -> bool {
+    c.name == "InsertButton"
+}
+
+/// Clicks every control of the main window outside the tab pages, then
+/// presses Escape (`Driver::sweep`).
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn sweep_the_window() {
+    let Some(mut d) = driver(1.0) else { return };
+    d.sweep(&[], true, &skip);
+    d.assert_clean();
+}
+
+/// Clicks every control of one tab page (`group`: the pages and their tab
+/// buttons). One test a page, so the pages run in parallel.
+fn sweep_page(group: (&str, &str), i: usize) {
+    let Some(mut d) = driver(1.0) else { return };
+    let count = d.app().root.find(group.1).map_or(0, |b| b.children.len());
+    assert!(i < count, "{} has {count} tabs", group.1);
+    d.sweep_tab(group.0, group.1, i, true, &skip);
+    d.assert_clean();
+}
+
+const PAGES: (&str, &str) = ("MainTabs", "MainTabButtons");
+const UTILITIES: (&str, &str) = ("BrowserTabs", "BrowserTabButtons");
+
+macro_rules! sweeps {
+    ($group:ident: $($name:ident $i:literal),*) => {
+        $(
+            #[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+            fn $name() {
+                sweep_page($group, $i);
+            }
+        )*
+    };
+}
+
+sweeps!(PAGES: sweep_page_0 0, sweep_page_1 1, sweep_page_2 2, sweep_page_3 3, sweep_page_4 4, sweep_page_5 5, sweep_page_6 6, sweep_page_7 7, sweep_page_8 8);
+sweeps!(UTILITIES: sweep_utility_0 0, sweep_utility_1 1);
+
+/// The sweeps above cover every tab.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn sweeps_cover_every_tab() {
+    let Some(mut d) = driver(1.0) else { return };
+    for (group, n) in [(PAGES, 9), (UTILITIES, 2)] {
+        assert_eq!(d.app().root.find(group.1).map_or(0, |b| b.children.len()), n, "{}", group.1);
+    }
+}
+
+/// Six short WAVs in a fresh folder.
+fn samples(name: &str) -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
+    let dir = std::env::temp_dir().join(format!("einst-uiregress-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut files = Vec::new();
+    for (i, n) in [4410usize, 22050, 1000, 8000, 300, 2000].into_iter().enumerate() {
+        let f = dir.join(format!("hit {i}.wav"));
+        let v: Vec<f32> = (0..n).map(|k| (k as f32 * 0.05 * (i + 1) as f32).sin() * (1.0 - k as f32 / n as f32)).collect();
+        dreist_engine::write_wav(&f, 44100, &v, &v).unwrap();
+        files.push(f);
+    }
+    (dir, files)
+}
+
+/// Points spread over the control at `path` (`cols` x `rows`, inside it).
+fn lattice(d: &mut Driver<Hosted>, path: &[usize], cols: usize, rows: usize) -> Vec<(f32, f32)> {
+    let r = d.app().abs_rect(path);
+    let mut out = Vec::new();
+    for j in 0..rows {
+        for i in 0..cols {
+            out.push((r.x as f32 + r.w as f32 * (i as f32 + 0.5) / cols as f32, r.y as f32 + r.h as f32 * (j as f32 + 0.5) / rows as f32));
+        }
+    }
+    out
+}
+
+fn by_overload(c: &Ctrl, overload: &str, path: &mut Vec<usize>) -> Option<Vec<usize>> {
+    if c.overload == overload && c.visible {
+        return Some(path.clone());
+    }
+    for (i, k) in c.children.iter().enumerate() {
+        path.push(i);
+        if let Some(p) = by_overload(k, overload, path) {
+            return Some(p);
+        }
+        path.pop();
+    }
+    None
+}
+
+/// The paths of the controls named `name`.
+fn named(c: &Ctrl, name: &str, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+    if c.name == name {
+        out.push(path.clone());
+    }
+    for (i, k) in c.children.iter().enumerate() {
+        path.push(i);
+        named(k, name, path, out);
+        path.pop();
+    }
+}
+
+/// The shown control named `name`.
+fn shown_named(d: &mut Driver<Hosted>, name: &str) -> Option<Vec<usize>> {
+    let mut all = Vec::new();
+    named(&d.app().root, name, &mut Vec::new(), &mut all);
+    all.into_iter().find(|p| d.app().shown(p))
+}
+
+fn find(d: &mut Driver<Hosted>, overload: &str) -> Option<Vec<usize>> {
+    by_overload(&d.app().root, overload, &mut Vec::new())
+}
+
+/// Every step of everyday work on synthetic content: samples dropped on
+/// pads, pads played, steps set and cleared (stopped and playing), the
+/// grid's menu, knob drags, the browser's list by mouse, keys and wheel.
+fn everyday_work(d: &mut Driver<Hosted>, dir: &std::path::Path, files: &[std::path::PathBuf]) {
+    use dreist_gui::app::MouseButton;
+    use dreist_gui::keys::Key;
+    // Samples onto the first pads, then each pad clicked.
+    let pads: Vec<Vec<usize>> = {
+        let app = d.app();
+        app.root.path_of("EditorPads").map(|m| (0..app.ctrl(&m).map_or(0, |c| c.children.len())).map(|i| [m.clone(), vec![i]].concat()).collect()).unwrap_or_default()
+    };
+    assert!(pads.len() >= 4, "pads");
+    for (pad, file) in pads.iter().zip(files).take(4) {
+        let (x, y) = d.centre(pad);
+        d.step(format!("drop {} on a pad", file.display()));
+        d.drop_files(x, y, vec![file.clone()]);
+    }
+    for pad in pads.iter().take(6) {
+        d.step("click a pad");
+        d.click(pad);
+    }
+    // Steps set, then cleared, stopped and playing.
+    let grid = find(d, "PatternGrid").expect("pattern grid");
+    let points = lattice(d, &grid, 8, 4);
+    for playing in [false, true] {
+        d.s.playing = playing;
+        for &(x, y) in points.iter().chain(&points) {
+            d.step(format!("click step at {x},{y} (playing {playing})"));
+            d.click_at(x, y, MouseButton::Left);
+        }
+    }
+    d.s.playing = false;
+    d.s.ed.set_playback(false, [None; 8], None);
+    d.frame();
+    // A painted row of steps, the grid's menu, the wheel.
+    let (a, b) = (points[0], points[7]);
+    d.step("paint steps by dragging");
+    d.drag(a, b, 6);
+    d.step("right click the grid");
+    d.click_at(points[9].0, points[9].1, MouseButton::Right);
+    d.key(Key::Named("Escape"));
+    d.step("wheel over the grid");
+    d.move_to(points[10].0, points[10].1);
+    d.wheel(0.0, -2.0);
+    d.wheel(0.0, 2.0);
+    // Knob drags.
+    let knobs: Vec<Vec<usize>> = {
+        let all = d.controls(&[]);
+        let app = d.app();
+        all.into_iter().filter(|p| app.ctrl(p).is_some_and(|c| c.class.contains("Knob") || c.class.contains("Slider"))).step_by(5).take(12).collect()
+    };
+    for k in knobs {
+        let label = d.describe(&k);
+        let (x, y) = d.centre(&k);
+        d.step(format!("drag {label}"));
+        d.drag((x, y), (x + 3.0, y - 40.0), 4);
+        d.drag((x, y), (x, y + 20.0), 2);
+    }
+    // The browser: a folder of samples, rows clicked, keys, the wheel.
+    // (The folder opened as a typed path would open it.)
+    d.step("browse the samples folder");
+    if let Some(b) = d.s.ed.browser.as_mut() {
+        b.browse(dir.to_path_buf());
+    }
+    d.s.ed.sync();
+    d.frame();
+    if let Some(list) = find(d, "BrowserFileList") {
+        let r = d.app().abs_rect(&list);
+        for row in 0..files.len() {
+            let (x, y) = (r.x as f32 + 30.0, r.y as f32 + 8.0 + 16.0 * row as f32);
+            d.step(format!("click browser row {row}"));
+            d.click_at(x, y, MouseButton::Left);
+        }
+        for k in ["Up", "Up", "Down", "Down", "Down"] {
+            d.step(format!("browser {k}"));
+            d.key(Key::Named(k));
+        }
+        d.step("browser wheel");
+        d.wheel(0.0, -3.0);
+        d.wheel(-2.0, 0.0);
+        d.wheel(2.0, 3.0);
+    }
+    // Undo and redo of all that.
+    for _ in 0..3 {
+        d.step("undo");
+        d.cmd_key("z");
+    }
+}
+
+/// Window size (`None`: the editor's own), display scale, UI scale.
+type Config = (Option<(i32, i32)>, f32, i32);
+
+fn run_configs(name: &str, configs: &[Config]) {
+    for (k, &(size, scale, ui)) in configs.iter().enumerate() {
+        let (dir, files) = samples(&format!("{name}-{k}"));
+        let Some(mut d) = driver(scale) else { return };
+        d.s.ed.modals.options.set("LastEditorScaleFactor", ui);
+        d.s.ed.sync();
+        d.step(format!("UI scale {ui}%"));
+        d.frame();
+        if let Some((w, h)) = size {
+            d.resize(w, h);
+        }
+        everyday_work(&mut d, &dir, &files);
+        song_work(&mut d);
+        let _ = std::fs::remove_dir_all(&dir);
+        let f = d.take_failures();
+        assert!(f.is_empty(), "size {size:?}, scale {scale}, UI scale {ui}%:\n{}", f.iter().map(|f| format!("  {f}")).collect::<Vec<_>>().join("\n"));
+    }
+}
+
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn everyday_work_at_the_default_size() {
+    run_configs("default", &[(None, 1.0, 100), (None, 2.0, 100)]);
+}
+
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn everyday_work_small_and_large() {
+    run_configs("sizes", &[(Some(dreist_gui::app::MIN_WINDOW), 2.0, 100), (Some((1920, 1200)), 1.0, 100)]);
+}
+
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn everyday_work_at_fractional_ui_scales() {
+    run_configs("ui-scales", &[(None, 1.0, 125), (Some((1300, 800)), 2.0, 150), (None, 1.0, 75)]);
+}
+
+/// Any part of the window repainted alone gives the pixels a whole frame
+/// gives, at whole and fractional scales (not 0.75 or 1.25: the pattern
+/// track list's scroll view, at an odd position, leaves a one-pixel seam
+/// on its edge there).
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn repainted_areas_match_whole_frames() {
+    for scale in [1.0f32, 2.0, 1.5, 1.75, 2.5, 3.0] {
+        let Some(mut d) = driver(scale) else { return };
+        let (w, h) = d.app().size();
+        for k in 0..60 {
+            let r = dreist_gui::Rect::new((k * 97) % (w - 100), (k * 53) % (h - 60), 20 + (k * 31) % 300, 8 + (k * 17) % 120);
+            d.step(format!("repaint {r:?} at scale {scale}"));
+            d.app().invalidate_rect(r);
+            d.frame();
+        }
+        d.assert_clean();
+    }
+}
+
+/// Opens the editor tab whose page holds a control with `overload`.
+fn open_tab_with(d: &mut Driver<Hosted>, overload: &str) -> Option<Vec<usize>> {
+    let buttons = d.app().root.path_of("MainTabButtons")?;
+    // The slicer (opened by the browser's work) keeps the pages off: cancel it.
+    if d.app().ctrl(&buttons)?.children.iter().any(|b| !b.enabled) {
+        let cancel = shown_named(d, "CancelButton");
+        if let Some(c) = cancel {
+            d.step("cancel the slicer");
+            d.click(&c);
+        }
+    }
+    let n = d.app().ctrl(&buttons)?.children.len();
+    for i in 0..n {
+        let b = [buttons.clone(), vec![i]].concat();
+        d.step(format!("open tab {i}"));
+        d.click(&b);
+        if let Some(p) = find(d, overload).filter(|p| d.app().shown(p)) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// The song view: parts made by clicks, moved, resized and phased by drags
+/// (each drag step checked), the parts' and the empty space's menus.
+fn song_work(d: &mut Driver<Hosted>) {
+    use dreist_gui::app::MouseButton;
+    use dreist_gui::keys::Key;
+    let body = open_tab_with(d, "SongBody").expect("song view");
+    // Song mode on (the blackout's Activate button).
+    if let Some(power) = d.app().root.path_of("PowerButton").filter(|p| d.s.ed.app.shown(p)) {
+        d.step("song mode on");
+        d.click(&power);
+    }
+    let r = d.app().abs_rect(&body);
+    // Rows start below the 20 px timeline; parts go on the first rows.
+    let row = |k: usize| r.y as f32 + 20.0 + 10.0 + 30.0 * k as f32;
+    let col = |k: usize| r.x as f32 + 15.0 + r.w as f32 * 0.12 * k as f32;
+    for (rk, ck) in [(0, 0), (0, 2), (1, 1), (2, 3)] {
+        d.step(format!("new part at row {rk}, column {ck}"));
+        d.click_at(col(ck), row(rk), MouseButton::Left);
+    }
+    // Move, resize from the end, move again (several moves each).
+    for (from, to) in [((col(0) + 8.0, row(0)), (col(1) + 30.0, row(1))), ((col(2) + 8.0, row(0)), (col(2) + 60.0, row(0))), ((col(3) + 8.0, row(2)), (col(0) + 8.0, row(2) + 3.0))] {
+        d.step(format!("drag a part from {from:?} to {to:?}"));
+        d.drag(from, to, 8);
+    }
+    // Parts dragged up and down across rows (the selected lane follows),
+    // then out over the track headers.
+    for (from, to) in [((col(1) + 30.0, row(1)), (col(1) + 30.0, row(3))), ((col(1) + 30.0, row(3)), (col(1) + 30.0, row(0))), ((col(1) + 30.0, row(0)), (r.x as f32 - 40.0, row(2)))] {
+        d.step(format!("drag a part across rows from {from:?} to {to:?}"));
+        d.drag(from, to, 10);
+    }
+    // A part dragged out past each edge of the grid (over the track
+    // headers, the ruler, below and to the right) and back.
+    let part = (col(1) + 30.0, row(1));
+    let (x0, y0, x1, y1) = (r.x as f32, r.y as f32, (r.x + r.w) as f32, (r.y + r.h) as f32);
+    for out in [(x0 - 80.0, part.1), (part.0, y0 - 40.0), (x1 + 60.0, part.1), (part.0, y1 + 40.0)] {
+        d.step(format!("drag a part out to {out:?} and back"));
+        d.move_to(part.0, part.1);
+        d.press(MouseButton::Left);
+        for (k, (x, y)) in (1..=10).map(|k| k as f32 / 10.0).map(|t| (part.0 + (out.0 - part.0) * t, part.1 + (out.1 - part.1) * t)).enumerate() {
+            d.step(format!("drag out step {k} at {x},{y}"));
+            d.move_to(x, y);
+        }
+        d.step("drag back");
+        d.move_to(part.0, part.1);
+        d.release(MouseButton::Left);
+    }
+    for (x, y) in [(col(1) + 30.0, row(1)), (col(4), row(3))] {
+        d.step(format!("right click the song at {x},{y}"));
+        d.click_at(x, y, MouseButton::Right);
+        d.key(Key::Named("Escape"));
+    }
+    d.step("undo the song edits");
+    for _ in 0..8 {
+        d.cmd_key("z");
+    }
+}
