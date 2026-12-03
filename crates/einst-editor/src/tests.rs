@@ -5179,7 +5179,7 @@ fn right_click_menus_open_at_the_pointer() {
                 let Some(m) = ed.app.menu.take() else { continue };
                 seen += 1;
                 let anchor = ed.app.ctrl(&m.anchor).cloned().unwrap_or_default();
-                let at = (px.min((rw as f32 - m.w - 2.0).max(0.0)), py.min((rh as f32 - m.height()).max(0.0)));
+                let at = dreist_gui::app::menu_origin((px, py), (m.w, m.height()), (rw as f32, rh as f32));
                 let wide = m.w > 400.0;
                 let away = dreist_gui::app::menu_at_pointer(&anchor) && (m.x, m.y) != at;
                 if wide || away {
