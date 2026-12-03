@@ -5147,6 +5147,161 @@ fn browser_lists_repaint_whole() {
     assert!(found.iter().filter(|(_, on)| *on).count() >= 5, "{found:?}");
 }
 
+/// Dragging a part: the part buttons (previous / next / select pattern) in
+/// the anchor part's top-right corner do not stay behind at the press
+/// position, and every drag frame equals a full render.
+#[test]
+fn song_part_buttons_do_not_stay_behind_a_drag() {
+    use dreist_gui::app::MouseButton;
+    crate::app::test_setup();
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    ed.model.editor_tab = 2;
+    ed.sync();
+    song_mode_on(&mut ed);
+    ed.song.as_mut().unwrap().tool = crate::song::SongTool::Multi;
+    let body = ed.app.root.path_of("SongBody").unwrap();
+    let (bx, by) = ed.app.origin(&body);
+    let (bx, by) = (bx as f32, by as f32);
+    let send = |ed: &mut Editor, evs: Vec<UiEvent>| {
+        for e in evs {
+            ed.handle(&e);
+        }
+        let _ = ed.take_commands();
+    };
+    // A part on track 1, widened to two bars, then clicked: the anchor.
+    let ev = ed.app.mouse_move(bx + 5.0, by + 30.0);
+    send(&mut ed, ev);
+    let ev = ed.app.mouse_down(MouseButton::Left);
+    send(&mut ed, ev);
+    let ev = ed.app.mouse_up(MouseButton::Left);
+    send(&mut ed, ev);
+    let song = |ed: &Editor| ed.model.doc.children.iter().find(|c| c.class == "SongSequencer").map(dreist_engine::song::Song::from_node).unwrap();
+    let part_end = |ed: &Editor| {
+        let p = song(ed).tracks[0][0].clone();
+        bx + ((p.start + p.length) * 16.0) as f32
+    };
+    let end = part_end(&ed);
+    let ev = ed.app.mouse_move(end - 1.0, by + 30.0);
+    send(&mut ed, ev);
+    let ev = ed.app.mouse_down(MouseButton::Left);
+    send(&mut ed, ev);
+    let ev = ed.app.mouse_move(end + 64.0, by + 30.0);
+    send(&mut ed, ev);
+    let ev = ed.app.mouse_up(MouseButton::Left);
+    send(&mut ed, ev);
+    let ev = ed.app.mouse_move(bx + 10.0, by + 30.0);
+    send(&mut ed, ev);
+    let ev = ed.app.mouse_down(MouseButton::Left);
+    send(&mut ed, ev);
+    let ev = ed.app.mouse_up(MouseButton::Left);
+    send(&mut ed, ev);
+    ed.sync();
+    let buttons = |ed: &Editor| ed.app.root.find("PartSelectPatternButton").filter(|c| c.visible).map(|c| c.rect);
+    let at_rest = buttons(&ed).expect("the clicked part shows its buttons");
+    let _ = ed.render(1.0);
+    // Drag it right step by step: the buttons follow the part or hide.
+    let ev = ed.app.mouse_move(bx + 10.0, by + 30.0);
+    send(&mut ed, ev);
+    let ev = ed.app.mouse_down(MouseButton::Left);
+    send(&mut ed, ev);
+    for k in 1..=6 {
+        let ev = ed.app.mouse_move(bx + 10.0 + k as f32 * 16.0, by + 30.0);
+        send(&mut ed, ev);
+        ed.animate();
+        let partial = ed.render_frame(1.0).clone();
+        let full = ed.render(1.0);
+        // Equal but for rounding where an edge is drawn twice.
+        let off = partial.data().iter().zip(full.data()).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+        assert_eq!(off, 0, "drag step {k}: the frame differs from a full render");
+        if let Some(r) = buttons(&ed) {
+            assert!(r.x != at_rest.x, "drag step {k}: the part buttons stay at the press position");
+        }
+    }
+    let ev = ed.app.mouse_up(MouseButton::Left);
+    send(&mut ed, ev);
+}
+
+/// A song part dragged past every edge of the lanes (over the track
+/// headers, past the right edge, over the ruler, below the last lane)
+/// stays inside the lanes and leaves nothing behind: each frame matches a
+/// full render.
+#[test]
+fn song_part_drags_past_the_edges_leave_nothing_behind() {
+    use dreist_gui::app::MouseButton;
+    crate::app::test_setup();
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    ed.model.editor_tab = 2;
+    ed.sync();
+    song_mode_on(&mut ed);
+    ed.song.as_mut().unwrap().tool = crate::song::SongTool::Multi;
+    let body = ed.app.root.path_of("SongBody").unwrap();
+    let (bx, by) = ed.app.origin(&body);
+    let (bx, by) = (bx as f32, by as f32);
+    let (bw, bh) = {
+        let r = ed.app.root.find("SongBody").unwrap().rect;
+        (r.w as f32, r.h as f32)
+    };
+    let (ww, wh) = (ed.app.root.rect.w as f32, ed.app.root.rect.h as f32);
+    let send = |ed: &mut Editor, evs: Vec<UiEvent>| {
+        for e in evs {
+            ed.handle(&e);
+        }
+        let _ = ed.take_commands();
+    };
+    let check = |ed: &mut Editor, what: &str| {
+        ed.animate();
+        let partial = ed.render_frame(1.0).clone();
+        let full = ed.render(1.0);
+        let off = partial.data().iter().zip(full.data()).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+        assert_eq!(off, 0, "{what}: the frame differs from a full render");
+    };
+    // A part on track 2, in the middle of the lanes.
+    let (mut px, py) = (bx + 200.0, by + 50.0);
+    let ev = ed.app.mouse_move(px, py);
+    send(&mut ed, ev);
+    let ev = ed.app.mouse_down(MouseButton::Left);
+    send(&mut ed, ev);
+    let ev = ed.app.mouse_up(MouseButton::Left);
+    send(&mut ed, ev);
+    ed.sync();
+    let _ = ed.render(1.0);
+    let s = ed.model.doc.children.iter().find(|c| c.class == "SongSequencer").map(dreist_engine::song::Song::from_node).unwrap();
+    let p = s.tracks.iter().flatten().next().unwrap();
+    px = bx + ((p.start + p.length / 2.0) * 16.0) as f32;
+    let targets = [
+        ("left, over the track headers", (bx - 150.0).max(1.0), py),
+        ("right, past the lanes", (bx + bw + 80.0).min(ww - 1.0), py),
+        ("up, over the ruler", px, (by - 40.0).max(1.0)),
+        ("down, below the last lane", px, (by + bh + 80.0).min(wh - 1.0)),
+    ];
+    for (what, tx, ty) in targets {
+        let ev = ed.app.mouse_move(px + 2.0, py);
+        send(&mut ed, ev);
+        let ev = ed.app.mouse_down(MouseButton::Left);
+        send(&mut ed, ev);
+        check(&mut ed, &format!("{what}: press"));
+        for k in 1..=8 {
+            let f = k as f32 / 8.0;
+            let ev = ed.app.mouse_move(px + 2.0 + (tx - px - 2.0) * f, py + (ty - py) * f);
+            send(&mut ed, ev);
+            check(&mut ed, &format!("{what}: step {k}"));
+        }
+        let ev = ed.app.mouse_up(MouseButton::Left);
+        send(&mut ed, ev);
+        ed.sync();
+        check(&mut ed, &format!("{what}: release"));
+        // Back to the start for the next edge.
+        let s = ed.model.doc.children.iter().find(|c| c.class == "SongSequencer").map(dreist_engine::song::Song::from_node).unwrap();
+        let n: usize = s.tracks.iter().map(|t| t.len()).sum();
+        assert_eq!(n, 1, "{what}: the part is still one part");
+        let ev = ed.app.mouse_move(1.0, 1.0);
+        send(&mut ed, ev);
+        check(&mut ed, &format!("{what}: pointer away"));
+        let p = s.tracks.iter().flatten().next().unwrap();
+        px = bx + ((p.start + p.length / 2.0) * 16.0) as f32;
+    }
+}
+
 /// A right click anywhere, on every page: a menu for a large area (a grid,
 /// a list, the song or a mixer body) opens at the pointer, sized to its
 /// items, and no right-click menu is wider than 400 px.
