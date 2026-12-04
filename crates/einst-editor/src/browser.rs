@@ -801,9 +801,23 @@ fn subdirs(p: &Path) -> Vec<PathBuf> {
     v
 }
 
+thread_local! {
+    static PINNED_DRIVES: std::cell::RefCell<Option<Vec<(String, PathBuf)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// List `drives` as the Drives category on this thread instead of the
+/// machine's mounted volumes (the screens golden, which must not change
+/// when a volume such as macOS's Recovery is mounted).
+pub fn pin_drives(drives: Vec<(String, PathBuf)>) {
+    PINNED_DRIVES.with(|d| *d.borrow_mut() = Some(drives));
+}
+
 /// The Drives category: the drive roots `A:` to `Z:` on Windows, else the
 /// mounted volumes under `/`.
 fn drives() -> Vec<(String, PathBuf)> {
+    if let Some(v) = PINNED_DRIVES.with(|d| d.borrow().clone()) {
+        return v;
+    }
     if cfg!(windows) {
         return (b'A'..=b'Z').map(|c| (format!("{}:", c as char), PathBuf::from(format!("{}:\\", c as char)))).filter(|(_, p)| p.is_dir()).collect();
     }
