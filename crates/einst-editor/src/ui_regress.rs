@@ -298,12 +298,11 @@ fn everyday_work_at_fractional_ui_scales() {
 }
 
 /// Any part of the window repainted alone gives the pixels a whole frame
-/// gives, at whole scales (fractional ones once clip edges land on whole
-/// device pixels: the pattern track list's edge leaves a one-pixel seam).
+/// gives, at whole and fractional scales.
 #[test]
 #[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
 fn repainted_areas_match_whole_frames() {
-    for scale in [1.0f32, 2.0, 3.0] {
+    for scale in [1.0f32, 2.0, 0.75, 1.25, 1.5, 1.75, 2.5, 3.0] {
         let Some(mut d) = driver(scale) else { return };
         let (w, h) = d.app().size();
         for k in 0..60 {
