@@ -5352,3 +5352,63 @@ fn right_click_menus_open_at_the_pointer() {
     bad.dedup_by(|a, b| a.split(": ").nth(1) == b.split(": ").nth(1));
     assert!(bad.is_empty(), "{} menus:\n{}", bad.len(), bad.join("\n"));
 }
+
+/// Song timeline: a press jumps the song there, playing or stopped. While
+/// it plays a drag moves the marker only and the release jumps once.
+#[test]
+fn song_timeline_jumps_while_playing() {
+    use dreist_engine::binding::id;
+    use dreist_gui::app::MouseButton;
+    crate::app::test_setup();
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    ed.model.editor_tab = 2;
+    ed.sync();
+    song_mode_on(&mut ed);
+    let body = ed.app.root.path_of("SongBody").unwrap();
+    let (bx, by) = ed.app.origin(&body);
+    let (bx, by) = (bx as f32, by as f32);
+    let jumps = |ed: &mut Editor, evs: Vec<UiEvent>| -> Vec<f32> {
+        let mut out = Vec::new();
+        for e in evs {
+            ed.handle(&e);
+        }
+        for c in ed.take_commands() {
+            if let Command::Message(m) = c {
+                if m.kind == id::SET_CURRENT_TIME {
+                    out.push(m.value[0]);
+                }
+            }
+        }
+        out
+    };
+    for playing in [true, false] {
+        ed.model.playing = playing;
+        let ev = ed.app.mouse_move(bx + 64.0, by + 4.0);
+        jumps(&mut ed, ev);
+        let ev = ed.app.mouse_down(MouseButton::Left);
+        assert_eq!(jumps(&mut ed, ev).len(), 1, "playing {playing}: the press jumps");
+        let mut dragged = 0;
+        for k in 1..=4 {
+            let ev = ed.app.mouse_move(bx + 64.0 + k as f32 * 64.0, by + 4.0);
+            dragged += jumps(&mut ed, ev).len();
+        }
+        let ev = ed.app.mouse_up(MouseButton::Left);
+        let up = jumps(&mut ed, ev);
+        if playing {
+            assert_eq!(dragged, 0, "no jump per drag step while playing");
+            assert_eq!(up.len(), 1, "the release jumps once");
+            assert!(up[0] > 4.0, "to the dragged position: {up:?}");
+        } else {
+            assert!(dragged > 0, "stopped: the drag moves the current time");
+            assert!(up.is_empty());
+        }
+    }
+    // A press and release in place while playing: one jump only.
+    ed.model.playing = true;
+    let ev = ed.app.mouse_move(bx + 128.0, by + 4.0);
+    jumps(&mut ed, ev);
+    let ev = ed.app.mouse_down(MouseButton::Left);
+    assert_eq!(jumps(&mut ed, ev).len(), 1);
+    let ev = ed.app.mouse_up(MouseButton::Left);
+    assert!(jumps(&mut ed, ev).is_empty());
+}
