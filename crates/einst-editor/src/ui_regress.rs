@@ -394,3 +394,39 @@ fn song_work(d: &mut Driver<Hosted>) {
         d.cmd_key("z");
     }
 }
+
+/// Clicks the open menu's item starting with `label`.
+fn pick(d: &mut Driver<Hosted>, label: &str) {
+    use dreist_gui::app::MouseButton;
+    let m = d.app().menu.clone().unwrap_or_else(|| panic!("a menu with {label}"));
+    let i = m.items.iter().position(|s| s.starts_with(label)).unwrap_or_else(|| panic!("{label} in {:?}", m.items));
+    let h = m.height() / m.items.len() as f32;
+    d.step(format!("pick {label}"));
+    d.click_at(m.x + 10.0, m.y + h * (i as f32 + 0.5), MouseButton::Left);
+}
+
+/// The pad menu's layer sub menus open at the pointer, over the item that
+/// opened them, not back under the pad.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn pad_layer_menus_open_at_the_pointer() {
+    use dreist_gui::keys::Key;
+    let (dir, files) = samples("pad-submenus");
+    let Some(mut d) = driver(1.0) else { return };
+    // Tall enough that a menu under the pad is not pushed in from the
+    // window's bottom edge.
+    d.resize(1400, 1000);
+    let pad = d.app().root.path_of("EditorPads").map(|m| [m, vec![0]].concat()).expect("pads");
+    let (x, y) = d.centre(&pad);
+    d.step("drop a sample on a pad");
+    d.drop_files(x, y, vec![files[0].clone()]);
+    for item in ["Clear pad layer", "Copy sample path", "Open parent folder in browser", "Save layer sample"] {
+        d.step("right click the pad");
+        d.right_click(&pad);
+        pick(&mut d, item);
+        assert!(d.app().menu.is_some(), "{item} opens a sub menu");
+        d.key(Key::Named("Escape"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    d.assert_clean();
+}

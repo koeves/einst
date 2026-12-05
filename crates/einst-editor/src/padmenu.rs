@@ -255,6 +255,15 @@ impl PadMenu {
         self.open.as_ref().map(|o| o.2.as_slice())
     }
 
+    /// A layer sub menu (the layers an item acts on): at the pointer,
+    /// over the item that opened it, not back under the pad.
+    fn show_sub(&mut self, app: &mut App, anchor: &[usize], pad: usize, items: Vec<(String, PadAction, bool)>) {
+        self.show(app, anchor, pad, items);
+        if let Some(m) = app.menu.take() {
+            app.open_menu_at_pointer(anchor, m.items, m.checked);
+        }
+    }
+
     fn show(&mut self, app: &mut App, anchor: &[usize], pad: usize, items: Vec<(String, PadAction, bool)>) {
         let labels = items.iter().map(|(s, _, on)| if *on || s.is_empty() { s.clone() } else { format!("({s})") }).collect();
         let actions = items.into_iter().map(|(_, a, on)| if on { a } else { PadAction::None }).collect();
@@ -350,7 +359,7 @@ impl PadMenu {
             PadAction::None => Outcome::default(),
             PadAction::ClearLayerMenu => {
                 let items = layer_items(model, &PadAction::ClearLayer, true);
-                self.show(app, anchor, p, items);
+                self.show_sub(app, anchor, p, items);
                 Outcome::default()
             }
             PadAction::PathMenu | PadAction::ParentMenu | PadAction::RevealMenu | PadAction::SaveMenu => {
@@ -361,7 +370,7 @@ impl PadMenu {
                     _ => &PadAction::Reveal,
                 };
                 let items = layer_items(model, f, false);
-                self.show(app, anchor, p, items);
+                self.show_sub(app, anchor, p, items);
                 Outcome::default()
             }
             PadAction::SwapMenu | PadAction::CopyMenu | PadAction::MoveMenu => {
