@@ -266,7 +266,6 @@ impl Slicer {
         // [re:bca59e]: a lane per channel.
         let peaks = |ch: &[f32]| ch.chunks(BUCKET).map(|s| s.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)))).collect::<Vec<_>>();
         let buckets = std::iter::once(peaks(&data.left)).chain(data.right.as_deref().map(peaks)).collect();
-        let gsa = file.with_extension("gsa");
         let mut analysis = match &rex_c {
             Some(c) => {
                 let mut a = SliceFile::new(n as u32);
@@ -275,7 +274,7 @@ impl Slicer {
                 a.bars = c.bars;
                 a
             }
-            None => SliceFile::load(&gsa).unwrap_or_else(|| SliceFile::analyze(&data.left, data.right.as_deref())),
+            None => SliceFile::load_for(file).unwrap_or_else(|| SliceFile::analyze(&data.left, data.right.as_deref())),
         };
         self.rex = rex;
         if analysis.end == 0 || analysis.end as usize > n {
@@ -678,7 +677,7 @@ impl Slicer {
                             // The analysis is saved next to the audio file.
                             let mut a = self.analysis.clone();
                             a.slices = self.slices.clone();
-                            let _ = a.save(&f.with_extension("gsa"));
+                            let _ = a.save_for(f);
                         }
                         self.close();
                     }

@@ -394,3 +394,48 @@ fn song_work(d: &mut Driver<Hosted>) {
         d.cmd_key("z");
     }
 }
+
+/// The main menu's Keep slice info in the settings folder, picked (each
+/// frame checked), shows its check mark; the slicer's Done then saves into
+/// that folder, not next to the sample.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn slice_info_folder_option() {
+    use dreist_gui::keys::Key;
+    let (dir, files) = samples("slice-info");
+    let store = dir.join("Slice Info Store");
+    let places = dreist_engine::gsa::Places { folder: Some(store), keep: true };
+    dreist_engine::gsa::with_places(places.clone(), || {
+        let Some(mut d) = driver(1.0) else { return };
+        let grid = shown_named(&mut d, "GridButton").expect("main menu button");
+        let label = "Keep slice info in the settings folder";
+        let item = |d: &mut Driver<Hosted>| {
+            d.step("open the main menu");
+            d.click(&grid);
+            let m = d.app().menu.clone().expect("main menu");
+            let i = m.items.iter().position(|s| s.ends_with(label)).expect("menu item");
+            (m, i)
+        };
+        let (m, i) = item(&mut d);
+        assert_eq!(m.items[i], label, "off by default");
+        d.step("pick it");
+        d.app().menu = None;
+        d.s.event(&UiEvent::MenuSelected { anchor: m.anchor.clone(), name: "GridButton".into(), index: i });
+        d.frame();
+        let (m, i) = item(&mut d);
+        assert!(m.items[i].starts_with(dreist_gui::menu::CHECK), "checked: {:?}", m.items[i]);
+        d.key(Key::Named("Escape"));
+        d.frame();
+        d.step("open the slicer and press Done");
+        assert!(d.s.ed.open_slicer(&files[1]));
+        d.settle(30);
+        let ov = d.app().root.path_of("SlicerOverlay").expect("slicer");
+        let done = [ov.clone(), d.app().ctrl(&ov).and_then(|c| c.path_of("DoneButton")).expect("Done")].concat();
+        d.s.event(&UiEvent::Clicked { path: done, name: "DoneButton".into(), id: 0, on: false });
+        d.settle(30);
+        assert!(places.stored(&files[1]).is_some_and(|p| p.is_file()), "saved in the folder");
+        assert!(!files[1].with_extension("gsa").exists(), "nothing next to the sample");
+        d.assert_clean();
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}

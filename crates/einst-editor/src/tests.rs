@@ -5412,3 +5412,49 @@ fn song_timeline_jumps_while_playing() {
     let ev = ed.app.mouse_up(MouseButton::Left);
     assert!(jumps(&mut ed, ev).is_empty());
 }
+
+#[test]
+fn main_menu_toggles_keeping_slice_info_in_the_settings_folder() {
+    crate::app::test_setup();
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    let ob = front_path(&ed, "UtilityControls", "GridButton");
+    let open = |ed: &mut Editor| {
+        ed.handle(&UiEvent::Clicked { path: ob.clone(), name: "GridButton".into(), id: 0, on: false });
+        ed.app.menu.clone().unwrap().items
+    };
+    let items = open(&mut ed);
+    let i = items.iter().position(|s| s.ends_with("Keep slice info in the settings folder")).expect("menu item");
+    assert_eq!(items[i], "Keep slice info in the settings folder", "off by default");
+    ed.handle(&UiEvent::MenuSelected { anchor: ob.clone(), name: "GridButton".into(), index: i });
+    assert!(ed.modals.options.bool(options::SLICE_INFO_OPTION, false));
+    assert_eq!(open(&mut ed)[i], "✓ Keep slice info in the settings folder");
+    ed.handle(&UiEvent::MenuSelected { anchor: ob.clone(), name: "GridButton".into(), index: i });
+    assert!(!ed.modals.options.bool(options::SLICE_INFO_OPTION, true));
+}
+
+/// With the option on, the slicer's Done saves to the settings folder and
+/// reads that copy back; the sample's folder stays as it was.
+#[test]
+fn slice_info_stays_out_of_the_sample_folder_when_asked() {
+    crate::app::test_setup();
+    let tmp = std::env::temp_dir().join(format!("einst-slice-info-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (samples, store) = (tmp.join("Samples"), tmp.join("Slice Info"));
+    std::fs::create_dir_all(&samples).unwrap();
+    let f = samples.join("hits.wav");
+    let v: Vec<f32> = (0..44100).map(|i| if i % 11025 < 400 { 0.8 } else { 0.0 }).collect();
+    dreist_engine::write_wav(&f, 44100, &v, &v).unwrap();
+    let places = dreist_engine::gsa::Places { folder: Some(store.clone()), keep: true };
+    let stored = places.stored(&f).unwrap();
+    dreist_engine::gsa::with_places(places, || {
+        let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+        assert!(ed.open_slicer(&f));
+        let ov = ed.app.root.path_of("SlicerOverlay").expect("slicer overlay");
+        let done = [ov.clone(), ed.app.ctrl(&ov).unwrap().path_of("DoneButton").expect("Done")].concat();
+        ed.handle(&UiEvent::Clicked { path: done, name: "DoneButton".into(), id: 0, on: false });
+        assert!(stored.is_file(), "saved in the settings folder");
+        assert_eq!(std::fs::read_dir(&samples).unwrap().count(), 1, "only the sample in its folder");
+        assert_eq!(dreist_engine::gsa::SliceFile::load_for(&f), dreist_engine::gsa::SliceFile::load(&stored));
+    });
+    let _ = std::fs::remove_dir_all(&tmp);
+}
