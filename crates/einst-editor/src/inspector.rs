@@ -1010,7 +1010,7 @@ impl Inspector {
             // tempo, else [re:155b84]'s guess from the whole file's length.
             UiEvent::Clicked { path, name, .. } if self.in_params(path) && name == "FindBPMButton" => {
                 let Some(file) = model.layer_sample(e, p, l) else { return true };
-                let gsa = dreist_engine::gsa::SliceFile::load(&file.with_extension("gsa")).map(|a| a.bpm).filter(|b| *b > 0.0);
+                let gsa = dreist_engine::gsa::SliceFile::load_for(&file).map(|a| a.bpm).filter(|b| *b > 0.0);
                 let bpm = gsa.or_else(|| dreist_engine::audio::info(&file).map(|(frames, sr)| guess_bpm(frames as f32, sr))).unwrap_or(0.0);
                 let bpm = if bpm <= 0.0 { 120.0 } else { bpm as f64 };
                 let (_, dest) = self.stretch_bpm(model, e, p, l);
