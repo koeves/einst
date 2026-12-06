@@ -154,8 +154,7 @@ pub const MAX_HITS: usize = 2000;
 /// when the location searches sub folders. Paths, folder flag.
 pub fn scan(locations: &[(PathBuf, bool)], opts: &[SearchOption], match_all: bool) -> Vec<(PathBuf, bool)> {
     fn walk(dir: &Path, deep: bool, opts: &[SearchOption], all: bool, out: &mut Vec<(PathBuf, bool)>) {
-        let mut v: Vec<PathBuf> =
-            std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect()).unwrap_or_default();
+        let mut v: Vec<PathBuf> = std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| !crate::browser::hidden(p)).collect()).unwrap_or_default();
         v.sort();
         for p in v {
             if out.len() >= MAX_HITS {

@@ -30,11 +30,11 @@ jobs:
       tag: ${{ steps.next.outputs.tag }}
       version: ${{ steps.next.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           submodules: recursive
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: git-cliff
       - name: The merged pull request's body
@@ -70,6 +70,8 @@ jobs:
     secrets: inherit
     permissions:
       contents: write
+      id-token: write # release.yml's publish job: the attestation's signing certificate
+      attestations: write
       pull-requests: write # release.yml -> commits.yml (release-version)
 
   issues:
@@ -84,7 +86,7 @@ jobs:
       issues: write
       pull-requests: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Close the released issues
@@ -111,7 +113,7 @@ jobs:
       - name: No deploy key
         if: env.DEV_SYNC_KEY == ''
         run: echo "::notice::DEV_SYNC_KEY is not set, so dev was not fast-forwarded to main."
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.DEV_SYNC_KEY != ''
         with:
           fetch-depth: 0
