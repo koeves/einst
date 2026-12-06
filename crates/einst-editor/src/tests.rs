@@ -459,6 +459,33 @@ fn song_recording_and_retro() {
     assert!((s.tracks[0][0].start - 2.0).abs() < 1e-9, "{:?}", s.tracks[0]);
 }
 
+/// Patterns started by scenes (not recording) draw nothing in the song
+/// view; parts being recorded show while recording (as Dreist #184).
+#[test]
+fn song_view_shows_only_parts_being_recorded() {
+    use dreist_engine::songrec::SongEvent;
+    crate::app::test_setup();
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    ed.model.editor_tab = crate::front::SONG_PAGE;
+    ed.sync();
+    song_mode_on(&mut ed);
+    let body = ed.app.root.path_of("SongBody").unwrap();
+    let r = ed.app.abs_rect(&body);
+    let shot = |ed: &mut Editor| {
+        ed.app.dirty = true;
+        let px = ed.render_frame(1.0).clone();
+        (r.y..r.y + r.h).flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y))).map(|(x, y)| px.pixel(x as u32, y as u32)).collect::<Vec<_>>()
+    };
+    ed.model.song_pos = Some(6.0);
+    let before = shot(&mut ed);
+    let starts: Vec<SongEvent> = (0..8).map(|t| SongEvent::Started { track: t, pattern: t, time: 1.5, recording: false, phase: 0.0 }).collect();
+    ed.song_events(&starts);
+    ed.song.as_mut().unwrap().tick(&ed.model);
+    assert!(shot(&mut ed) == before, "no parts drawn over the song");
+    ed.song_events(&[SongEvent::State(2), SongEvent::Started { track: 0, pattern: 0, time: 2.0, recording: true, phase: 0.0 }]);
+    assert!(shot(&mut ed) != before, "the part being recorded shows");
+}
+
 #[test]
 fn graph_rec_knob_writes_the_current_step() {
     crate::app::test_setup();

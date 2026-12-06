@@ -338,6 +338,39 @@ fn open_tab_with(d: &mut Driver<Hosted>, overload: &str) -> Option<Vec<usize>> {
     None
 }
 
+/// Scenes launched while the song plays (not recording) leave the song
+/// view as it was (as Dreist #184); each frame checked while it plays on.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn scene_launches_leave_the_song_view_alone() {
+    use dreist_engine::songrec::SongEvent;
+    let run = |scenes: bool| {
+        let mut d = driver(1.0)?;
+        let body = open_tab_with(&mut d, "SongBody").expect("song view");
+        if let Some(power) = d.app().root.path_of("PowerButton").filter(|p| d.s.ed.app.shown(p)) {
+            d.step("song mode on");
+            d.click(&power);
+        }
+        d.s.playing = true;
+        for k in 0..24 {
+            if scenes && k == 4 {
+                d.step("launch a scene on every track");
+                let starts: Vec<SongEvent> = (0..8).map(|t| SongEvent::Started { track: t, pattern: t, time: 1.0, recording: false, phase: 0.0 }).collect();
+                d.s.ed.song_events(&starts);
+            }
+            d.step(format!("song plays, frame {k}"));
+            d.frame();
+        }
+        d.assert_clean();
+        let r = d.app().abs_rect(&body);
+        d.s.ed.app.dirty = true;
+        let px = d.s.ed.render_frame(1.0).clone();
+        Some((r.y..r.y + r.h).flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y))).map(|(x, y)| px.pixel(x as u32, y as u32)).collect::<Vec<_>>())
+    };
+    let (Some(plain), Some(with_scenes)) = (run(false), run(true)) else { return };
+    assert!(plain == with_scenes, "the song view shows no parts for scene launches");
+}
+
 /// The song view: parts made by clicks, moved, resized and phased by drags
 /// (each drag step checked), the parts' and the empty space's menus.
 fn song_work(d: &mut Driver<Hosted>) {
