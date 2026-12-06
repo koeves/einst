@@ -840,8 +840,19 @@ fn mounts(root: &Path, user: &str) -> Vec<(String, PathBuf)> {
     v.into_iter().filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), p))).collect()
 }
 
-fn hidden(p: &Path) -> bool {
-    p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(true)
+/// Whether the browser leaves `p` out: Windows' hidden attribute there
+/// (a name may start with a dot), a leading dot elsewhere.
+pub(crate) fn hidden(p: &Path) -> bool {
+    let Some(name) = p.file_name() else { return true };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        let _ = name;
+        std::fs::metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
+    }
+    #[cfg(not(windows))]
+    name.to_string_lossy().starts_with('.')
 }
 
 fn sources(favourites: &[PathBuf], searches: &[String], shortlists: &[(String, Vec<PathBuf>)]) -> Vec<Source> {
