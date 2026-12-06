@@ -415,7 +415,7 @@ impl Editor for DreistEditor {
                     Command::ExportAudio { doc, samples, path, options, reveal, status } => {
                         let sr = f32::from_bits(bridge.sample_rate.load(std::sync::atomic::Ordering::Relaxed));
                         let sr = if sr > 0.0 { sr as u32 } else { 44100 };
-                        std::thread::spawn(move || {
+                        let _ = dreist_engine::jobs::spawn("export", move || {
                             let samples = samples.unwrap_or_else(|| std::path::PathBuf::from("."));
                             match einst_editor::command::run_export(&doc, &samples, &path, sr, &options, status.as_ref()) {
                                 Ok(r) => {

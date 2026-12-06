@@ -149,8 +149,16 @@ impl Drop for EinstPlugin {
         // The next instance reports to the diagnostics log (the last one
         // stops the log's thread).
         dreist_engine::diag::release(self.diag_id);
+        // The last instance also waits for the background jobs (preview
+        // decodes, waveforms, exports, searches) of every instance.
+        if dreist_engine::diag::instances() == 0 && !dreist_engine::jobs::wait_idle(JOBS_WAIT) {
+            nih_log!("background jobs still running at unload");
+        }
     }
 }
+
+/// How long the last instance waits for background jobs on its way out.
+const JOBS_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Messages applied while a rebuild is pending, with their queue tags
 /// (the number of rebuilds requested when each was queued): rebuild `n`'s
