@@ -279,6 +279,9 @@ impl Editor {
     /// "Einst"): the v1 layout (`front`) with its pages.
     pub fn new(theme: &str, model: Model) -> Result<Editor, EditorError> {
         app::install();
+        if !cfg!(test) {
+            dreist_engine::gsa::configure(options::slice_info_places(&options::Options::load()));
+        }
         let mut skin = Skin::load(&Skin::resources_dir(), theme).map_err(err)?;
         let mut root = front::root(&mut skin)?;
         let header = header::Header::build(&root);

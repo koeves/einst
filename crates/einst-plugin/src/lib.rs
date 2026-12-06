@@ -339,6 +339,7 @@ impl Plugin for EinstPlugin {
         ]);
         self.bridge.sample_rate.store(sr.to_bits(), std::sync::atomic::Ordering::Relaxed);
         let options = einst_editor::options::render_options();
+        dreist_engine::gsa::configure(einst_editor::options::slice_info_places(&einst_editor::options::Options::load()));
         if let Ok(mut bp) = self.bridge.project_path.lock() {
             *bp = self.project_path();
         }
