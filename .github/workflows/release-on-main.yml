@@ -67,6 +67,7 @@ jobs:
     with:
       tag: ${{ needs.version.outputs.tag }}
       upload: true
+    secrets: inherit
     permissions:
       contents: write
       id-token: write # release.yml's publish job: the attestation's signing certificate
