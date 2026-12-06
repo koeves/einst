@@ -40,8 +40,13 @@ dreist-commons' hooks: `crates/einst` holds the app profile (`dreist_formats::pr
     cargo clippy --workspace --all-targets --features einst-plugin/standalone -- -D warnings
     cargo fmt --all --check
     scripts/build.sh          # target/bundled/Einst.{vst3,clap,app} for this Mac; --arch arm64|x86_64|universal
-    python3 tools/plugincheck.py target/bundled/Einst.clap/Contents/MacOS/Einst target/bundled/Einst.vst3/Contents/MacOS/Einst
+    commons/tools/smoke.sh Einst  # built bundles: plugins load and activate, the app starts and quits (xvfb-run on Linux)
+    cargo test -p einst-editor --lib ui_regress -- --ignored  # UI regression suite
     tools/editorhost.sh target/bundled/Einst.clap target/bundled/Einst.vst3 ../dreist/target/bundled/Dreist.clap
+
+The UI regression suite (`crates/einst-editor/src/ui_regress.rs`, commons `dreist_gui::uicheck`) runs on
+non-draft pull requests (`ui.yml`). `platforms.yml` builds, runs the suite and smoke-tests the bundles on
+every released system for pull requests into main.
 
 Debug runs of the standalone (`dreist_engine::diag`; README "Debug runs") drive playback tests
 without clicking: `einst --debug --debug-json --play <project> --until-end --fail-on-late 0`.

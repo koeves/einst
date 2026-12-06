@@ -35,7 +35,12 @@ fn collect(n: &mut Node, src_samples: Option<&Path>, dest_samples: &Path, embed:
                 // A REX ".truncated" name copies the file without it.
                 let target = dreist_engine::rex::strip_truncated(&dest_samples.join(&target_rel)).0;
                 let src = dreist_engine::rex::strip_truncated(&abs).0;
-                if !target.exists() {
+                // Only audio and REX files are copied: a damaged or hostile
+                // document must not pull other files into the folder.
+                let audio = src.extension().and_then(|e| e.to_str()).is_some_and(|e| dreist_engine::audio::is_supported(e) || dreist_engine::rex::is_rex(&src));
+                if !audio {
+                    errors.push(format!("{}: not an audio file, not copied", src.display()));
+                } else if !target.exists() {
                     if let Some(parent) = target.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }

@@ -319,6 +319,9 @@ pub struct SongPanel {
     /// Timeline drag: operation 13 loop start, 14 loop end, 15 move loop,
     /// 16 marker; with the grab QN and the loop at the start.
     timeline: Option<(u8, f64, f64, f64)>,
+    /// Marker position last sent as the current time during a timeline
+    /// press while the song plays: mouse up jumps there once if it moved.
+    jumped: Option<f64>,
     body_w: std::cell::Cell<f32>,
     /// Song recording ([re:7b9cde]: one part per track being
     /// recorded, with whether the song played when it started) and the
@@ -444,6 +447,7 @@ impl SongPanel {
             rename: None,
             marker: 0.0,
             timeline: None,
+            jumped: None,
             body_w: std::cell::Cell::new(800.0),
             rec_state: 0,
             recording: Default::default(),
@@ -687,6 +691,7 @@ impl SongPanel {
         let mut song = op.snapshot.clone();
         let sel = op.saved.clone();
         let picked = selected_parts(&op.snapshot, &sel);
+        let mut anchor = op.part;
         match op.kind {
             OpKind::Band => {
                 let r = RectF::new(op.x0.min(x), op.y0.min(y), (x - op.x0).abs(), (y - op.y0).abs());
@@ -712,6 +717,10 @@ impl SongPanel {
                 for (t, p) in &picked {
                     let np = SongPart { start: quantize_round(p.start + d), ..p.clone() };
                     new_sel.insert((*t, key(np.start)));
+                    // The part buttons follow the pressed part.
+                    if op.part == Some((*t, key(p.start))) {
+                        anchor = Some((*t, key(np.start)));
+                    }
                     add_part_cut(model, &mut song, *t, np);
                 }
                 self.selected = new_sel;
@@ -727,6 +736,9 @@ impl SongPanel {
                     let np = SongPart { start: quantize_round(p.start + d), length: p.length - d, phase: phase_mod(p.phase + d, cycle), ..p.clone() };
                     song.tracks[*t].retain(|q| key(q.start) != key(p.start));
                     new_sel.insert((*t, key(np.start)));
+                    if op.part == Some((*t, key(p.start))) {
+                        anchor = Some((*t, key(np.start)));
+                    }
                     add_part_cut(model, &mut song, *t, np);
                 }
                 self.selected = new_sel;
@@ -750,6 +762,7 @@ impl SongPanel {
                 }
             }
         }
+        self.anchor = anchor;
         self.working = Some(song);
     }
 
@@ -864,7 +877,9 @@ impl SongPanel {
             let (px, py) = app.origin(&self.page);
             Some((bx - px, by - py, row_h(c)))
         });
-        let song = song_of(model);
+        // While parts are moved or resized: the song being edited.
+        let committed = song_of(model);
+        let song = self.working.as_ref().unwrap_or(&committed);
         let part = self.anchor.and_then(|(t, k)| song.tracks.get(t).and_then(|ps| ps.iter().find(|p| key(p.start) == k)).map(|p| (t, p.clone())));
         let Some(page) = app.ctrl_mut(&self.page) else { return };
         let widths: Vec<i32> = ["PartPrevPatternButton", "PartNextPatternButton", "PartSelectPatternButton"].iter().map(|n| page.find(n).map(|c| c.rect.w).unwrap_or(10)).collect();
@@ -1141,6 +1156,8 @@ impl SongPanel {
                                 }
                                 _ => {
                                     self.marker = snap(qn);
+                                    // While playing only the marker follows the drag:
+                                    // mouse up jumps once, no resync per step.
                                     if song_of(model).active && !model.playing {
                                         out.push(msg(id::SET_CURRENT_TIME, &[], &[self.marker as f32]));
                                     }
@@ -1150,6 +1167,11 @@ impl SongPanel {
                         }
                         MouseKind::Up => {
                             self.timeline = None;
+                            if let Some(sent) = self.jumped.take() {
+                                if op == 16 && self.marker != sent && song_of(model).active && model.playing {
+                                    out.push(msg(id::SET_CURRENT_TIME, &[], &[self.marker as f32]));
+                                }
+                            }
                             return true;
                         }
                         _ => {}
@@ -1169,10 +1191,13 @@ impl SongPanel {
                         }
                     } else {
                         self.marker = quantize_round((qn / self.snap_qn()).round() * self.snap_qn()).max(0.0);
-                        // Current time reset [re:e9cde4]: with the song on and the
-                        // transport stopped, 0x1c `e_setCurrentTime`.
-                        if song.active && !model.playing {
+                        // Current time reset [re:e9cde4]: with the song on,
+                        // 0x1c `e_setCurrentTime`. The original does it only with
+                        // the transport stopped; Einst also jumps a playing song
+                        // there on purpose (the engine resyncs at the next block).
+                        if song.active {
                             out.push(msg(id::SET_CURRENT_TIME, &[], &[self.marker as f32]));
+                            self.jumped = model.playing.then_some(self.marker);
                         }
                         16
                     };

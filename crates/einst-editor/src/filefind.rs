@@ -226,7 +226,7 @@ impl FileFind {
                 g.done = true;
             }
         };
-        std::thread::spawn(job);
+        let _ = dreist_engine::jobs::spawn("file-find", job);
         self.set_child(app, "HoldingPanel", |c| c.visible = false);
         self.set_child(app, "ScanningPanel", |c| c.visible = true);
         self.set_child(app, "ScanLabel", |c| c.text.clear());
