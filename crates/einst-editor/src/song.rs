@@ -1641,11 +1641,18 @@ impl SongPanel {
         moved
     }
 
+    /// Parts being recorded show only while the recorder records;
+    /// patterns started otherwise (scenes, pads) are only tracked for
+    /// retro record.
+    fn recording_shown(&self) -> bool {
+        self.rec_state == 2 && self.recording.iter().any(Option::is_some)
+    }
+
     /// Body-local x of the playback position line, or `None` when parts
     /// are being recorded (they grow with the position: the whole body
     /// changes).
     pub fn playhead_x(&self, pos: f64) -> Option<f32> {
-        if self.recording.iter().any(Option::is_some) {
+        if self.recording_shown() {
             return None;
         }
         Some((pos as f32 * self.zoom - self.scroll * self.zoom).round() + 0.5)
@@ -1821,10 +1828,12 @@ impl SongPanel {
         let rec_col = (colour("SongPartRecordingStyle", "colFill", Colour::rgba(244, 116, 116, 255)), colour("SongPartRecordingStyle", "colBorder", border));
         let retro_col = (colour("SongPartRetroStyle", "colFill", Colour::rgba(244, 116, 116, 160)), colour("SongPartRetroStyle", "colBorder", border));
         let grow = |p: &SongPart| model.song_pos.filter(|pos| *pos > p.start).map(|pos| pos - p.start).unwrap_or(p.length);
+        let shown = self.rec_state == 2;
         let extra = self
             .recording
             .iter()
             .enumerate()
+            .filter(|_| shown)
             .filter_map(|(t, x)| x.as_ref().map(|(p, _)| (t, p.start, grow(p), rec_col)))
             .chain(self.retro.iter().enumerate().flat_map(|(t, ps)| ps.iter().map(move |(p, _)| (t, p.start, p.length, retro_col))));
         for (t, start, length, (col, edge)) in extra {
