@@ -840,19 +840,27 @@ fn mounts(root: &Path, user: &str) -> Vec<(String, PathBuf)> {
     v.into_iter().filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), p))).collect()
 }
 
-/// Whether the browser leaves `p` out: Windows' hidden attribute there
-/// (a name may start with a dot), a leading dot elsewhere.
+/// Whether the browser leaves `p` out: Windows' hidden attribute and the
+/// metadata macOS leaves on other drives there (a name may start with a
+/// dot), a leading dot elsewhere.
 pub(crate) fn hidden(p: &Path) -> bool {
     let Some(name) = p.file_name() else { return true };
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-        let _ = name;
-        std::fs::metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
+        mac_metadata(&name.to_string_lossy()) || std::fs::metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
     }
     #[cfg(not(windows))]
     name.to_string_lossy().starts_with('.')
+}
+
+/// The files macOS writes next to others on drives without its metadata
+/// (`._` resource forks, `.DS_Store`): not audio, though `._kick.wav`
+/// looks like it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn mac_metadata(name: &str) -> bool {
+    name.starts_with("._") || name == ".DS_Store"
 }
 
 fn sources(favourites: &[PathBuf], searches: &[String], shortlists: &[(String, Vec<PathBuf>)]) -> Vec<Source> {
