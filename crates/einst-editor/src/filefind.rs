@@ -94,7 +94,8 @@ pub fn search_location(dir: &Path, share: f32, wanted: &[String], st: &std::sync
     let part = share / entries.len() as f32;
     for p in entries {
         let Ok(mut g) = st.lock() else { return true };
-        if g.abort {
+        // Cancel, or the library is about to unload.
+        if g.abort || dreist_engine::jobs::stopping() {
             return true;
         }
         g.current = p.to_string_lossy().into_owned();
@@ -226,7 +227,12 @@ impl FileFind {
                 g.done = true;
             }
         };
-        let _ = dreist_engine::jobs::spawn("file-find", job);
+        if dreist_engine::jobs::spawn("file-find", job).is_err() {
+            // No search runs: the panel shows it finished with nothing found.
+            if let Ok(mut g) = st.lock() {
+                g.done = true;
+            }
+        }
         self.set_child(app, "HoldingPanel", |c| c.visible = false);
         self.set_child(app, "ScanningPanel", |c| c.visible = true);
         self.set_child(app, "ScanLabel", |c| c.text.clear());
