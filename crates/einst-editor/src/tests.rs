@@ -482,6 +482,12 @@ fn song_view_shows_only_parts_being_recorded() {
     ed.song_events(&starts);
     ed.song.as_mut().unwrap().tick(&ed.model);
     assert!(shot(&mut ed) == before, "no parts drawn over the song");
+    // The next scene stops them: they go to the retro buffer (for a Grab)
+    // and still draw nothing.
+    let stops: Vec<SongEvent> = (0..8).map(|t| SongEvent::Stopped { track: t, pattern: t, time: 4.0, recording: false }).collect();
+    ed.song_events(&stops);
+    assert!(ed.song.as_ref().unwrap().has_retro(), "kept for a Grab");
+    assert!(shot(&mut ed) == before, "no retro parts drawn over the song");
     ed.song_events(&[SongEvent::State(2), SongEvent::Started { track: 0, pattern: 0, time: 2.0, recording: true, phase: 0.0 }]);
     assert!(shot(&mut ed) != before, "the part being recorded shows");
 }

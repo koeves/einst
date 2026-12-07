@@ -439,6 +439,11 @@ fn scene_launches_leave_the_song_view_alone() {
                 let starts: Vec<SongEvent> = (0..8).map(|t| SongEvent::Started { track: t, pattern: t, time: 1.0, recording: false, phase: 0.0 }).collect();
                 d.s.ed.song_events(&starts);
             }
+            if scenes && k == 12 {
+                d.step("the next scene stops every track's pattern");
+                let stops: Vec<SongEvent> = (0..8).map(|t| SongEvent::Stopped { track: t, pattern: t, time: 3.0, recording: false }).collect();
+                d.s.ed.song_events(&stops);
+            }
             d.step(format!("song plays, frame {k}"));
             d.frame();
         }
