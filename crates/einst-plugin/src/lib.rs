@@ -149,9 +149,10 @@ impl Drop for EinstPlugin {
         // The next instance reports to the diagnostics log (the last one
         // stops the log's thread).
         dreist_engine::diag::release(self.diag_id);
-        // The last instance also waits for the background jobs (preview
-        // decodes, waveforms, exports, searches) of every instance.
-        if dreist_engine::diag::instances() == 0 && !dreist_engine::jobs::wait_idle(JOBS_WAIT) {
+        // The last instance also stops the background jobs (preview
+        // decodes, waveforms, exports, searches) of every instance and
+        // waits for them.
+        if dreist_engine::diag::instances() == 0 && !dreist_engine::jobs::stop_all(JOBS_WAIT) {
             nih_log!("background jobs still running at unload");
         }
     }
