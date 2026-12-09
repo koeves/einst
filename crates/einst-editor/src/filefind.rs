@@ -372,7 +372,7 @@ impl FileFind {
                 p.fill_rect(RectF::new(0.0, y, w, ROW), sel);
             }
             let name = match_name(&m.path).unwrap_or_default();
-            let shown = p.fonts.shorten(&font, &name, w - 8.0, dreist_gui::style::Shorten::End);
+            let shown = crate::midimap::cell_text(p.fonts, &font, &name, w - 8.0);
             p.text(RectF::new(4.0, y, w - 8.0, ROW), &shown, text, &font, HAlign::Left, VAlign::Center);
         }
         if s.bool(st, "optDrawBorder", false) {
