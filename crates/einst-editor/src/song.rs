@@ -310,6 +310,8 @@ pub struct SongPanel {
     quantize_mode: usize,
     /// Context menu actions and the right-click time.
     menu: Option<(Vec<MenuAction>, f64)>,
+    /// The menus a sub menu cascades from.
+    menu_levels: dreist_gui::menu::Cascade<(Vec<MenuAction>, f64)>,
     /// The part under the pointer when the context menu opened.
     menu_part: Option<(usize, SongPart)>,
     /// The pattern being renamed in the song page's box (track, pattern).
@@ -443,6 +445,7 @@ impl SongPanel {
             clipboard: Vec::new(),
             quantize_mode: 0,
             menu: None,
+            menu_levels: Default::default(),
             menu_part: None,
             rename: None,
             marker: 0.0,
@@ -1339,7 +1342,7 @@ impl SongPanel {
                 true
             }
             UiEvent::MenuSelected { index, .. } if self.menu.is_some() => {
-                let (actions, qn) = self.menu.take().unwrap();
+                let Some((actions, qn)) = self.menu_levels.pick(app, self.menu.take()) else { return false };
                 let a = actions.get(*index).copied().unwrap_or(MenuAction::None);
                 self.menu_action(app, model, a, qn, out)
             }
