@@ -60,6 +60,8 @@ pub struct Header {
     /// options, 2 the metronome output sub menu).
     options: Option<Vec<usize>>,
     menu: u8,
+    /// The Options menus a sub menu cascades from.
+    levels: dreist_gui::menu::Cascade<u8>,
     /// Indicator countdowns in timer ticks ([re:c57733] MIDI,
     /// voices).
     midi_ticks: u32,
@@ -241,7 +243,17 @@ pub(crate) fn selector_hit(app: &App, base: &[usize], path: &[usize]) -> Option<
 impl Header {
     pub fn build(root: &Ctrl) -> Header {
         let scopes = ["EditorEngineSelectors", "Transport", "MasterControls", "UtilityControls"].iter().filter_map(|n| root.path_of(n)).collect();
-        Header { scopes, selectors: root.path_of("EditorEngineSelectors"), options: None, menu: 0, midi_ticks: 0, voice_ticks: 0, named: Default::default(), tempo_drag: None }
+        Header {
+            scopes,
+            selectors: root.path_of("EditorEngineSelectors"),
+            options: None,
+            menu: 0,
+            levels: Default::default(),
+            midi_ticks: 0,
+            voice_ticks: 0,
+            named: Default::default(),
+            tempo_drag: None,
+        }
     }
 
     /// Open the transport options menu at `anchor` (the main menu's
@@ -447,7 +459,8 @@ impl Header {
                 return true;
             }
             UiEvent::MenuSelected { anchor, index, .. } if self.menu != 0 && self.options.as_ref() == Some(anchor) => {
-                let menu = std::mem::replace(&mut self.menu, 0);
+                // None: a pick in the menu the Options menu cascades from.
+                let Some(menu) = self.levels.pick(app, Some(std::mem::replace(&mut self.menu, 0))) else { return false };
                 self.option_chosen(app, model, menu, *index, out);
                 return true;
             }

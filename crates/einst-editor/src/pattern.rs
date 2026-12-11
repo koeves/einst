@@ -152,6 +152,11 @@ pub struct PatternPanel {
     /// Toolbar Options menu open: the actions of its items, or the Drag
     /// Edits lanes when the submenu / DragEdit popup is open.
     toolbar_menu: Option<Vec<ToolbarAction>>,
+    /// The menus a sub menu cascades from: lane, graph Options and toolbar
+    /// menu states.
+    lane_levels: dreist_gui::menu::Cascade<Vec<LaneItem>>,
+    graph_levels: dreist_gui::menu::Cascade<bool>,
+    toolbar_levels: dreist_gui::menu::Cascade<Vec<ToolbarAction>>,
     /// `dreist_formats::paths::skin_dir` (factory swing templates live
     /// beside it).
     resources: std::path::PathBuf,
@@ -983,6 +988,9 @@ impl PatternPanel {
             tool: saved_tool(),
             lane_clip: Vec::new(),
             toolbar_menu: None,
+            lane_levels: Default::default(),
+            graph_levels: Default::default(),
+            toolbar_levels: Default::default(),
             resources: dreist_formats::paths::skin_dir(),
             swing_menu: None,
             groove: None,
@@ -1642,12 +1650,12 @@ impl PatternPanel {
                 true
             }
             UiEvent::MenuSelected { anchor, index, .. } if self.toolbar_menu.is_some() => {
-                let actions = self.toolbar_menu.take().unwrap();
+                let Some(actions) = self.toolbar_levels.pick(app, self.toolbar_menu.take()) else { return false };
                 let Some(&a) = actions.get(*index) else { return false };
                 self.toolbar_action(app, model, anchor, a, out)
             }
             UiEvent::MenuSelected { anchor, index, .. } if self.graph_menu.is_some() => {
-                let insert = self.graph_menu.take().unwrap();
+                let insert = self.graph_levels.pick(app, self.graph_menu.take()).unwrap_or(false);
                 let (track, lane, start) = self.graph_target.unwrap_or((model.pad[e], model.pattern_view[e].lane, 0));
                 let pat = model.pattern(e, cur as usize);
                 let n = pat.steps as usize;
@@ -1695,12 +1703,8 @@ impl PatternPanel {
                     17 => {
                         self.graph_menu = Some(true);
                         let items = GRAPH_INSERT.iter().map(|g| g.0.to_string()).collect();
-                        // From a graph row's menu: at the pointer, as that one.
-                        if self.graph_target.is_some() {
-                            app.open_menu_at_pointer(anchor, items, None);
-                        } else {
-                            app.open_menu(anchor, items, None);
-                        }
+                        // [re:4c1d6e]: beside the Insert item.
+                        app.open_menu(anchor, items, None);
                         return false;
                     }
                     _ => {}
@@ -1709,7 +1713,7 @@ impl PatternPanel {
                 true
             }
             UiEvent::MenuSelected { anchor, name, index } if name == "GraphCombo" => {
-                let lane = match std::mem::take(&mut self.lane_menu).get(*index).copied() {
+                let lane = match self.lane_levels.pick(app, Some(std::mem::take(&mut self.lane_menu))).unwrap_or_default().get(*index).copied() {
                     Some(LaneItem::Lane(l)) => l,
                     Some(LaneItem::Fx(slot)) => {
                         let (items, lanes) = graph_fx_menu(model, e, model.pad[e], slot);

@@ -265,6 +265,8 @@ pub struct SearchPane {
     rows: [(usize, usize, String); 3],
     match_all: bool,
     menu: Option<PaneMenu>,
+    /// The menus a sub menu cascades from.
+    menu_levels: dreist_gui::menu::Cascade<PaneMenu>,
 }
 
 impl SearchPane {
@@ -287,6 +289,7 @@ impl Default for SearchPane {
             rows: Default::default(),
             match_all: false,
             menu: None,
+            menu_levels: Default::default(),
         }
     }
 }
@@ -446,7 +449,7 @@ impl SearchPane {
                 Some(PaneAction::Handled)
             }
             UiEvent::MenuSelected { anchor, index, .. } if self.menu.is_some() && anchor.starts_with(page) => {
-                let menu = self.menu.take();
+                let menu = self.menu_levels.pick(app, self.menu.take());
                 match menu {
                     Some(PaneMenu::Box) => match index {
                         0 => {
