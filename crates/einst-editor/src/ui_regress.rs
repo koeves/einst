@@ -104,6 +104,42 @@ fn sweeps_cover_every_tab() {
     }
 }
 
+/// Clicks the open menu's item starting with `label`.
+fn pick(d: &mut Driver<Hosted>, label: &str) {
+    use dreist_gui::app::MouseButton;
+    let m = d.app().menu.clone().unwrap_or_else(|| panic!("a menu with {label}"));
+    let i = m.items.iter().position(|s| s.starts_with(label)).unwrap_or_else(|| panic!("{label} in {:?}", m.items));
+    let h = m.height() / m.items.len() as f32;
+    d.step(format!("pick {label}"));
+    d.click_at(m.x + 10.0, m.y + h * (i as f32 + 0.5), MouseButton::Left);
+}
+
+/// The pad menu's layer sub menus open at the pointer, over the item that
+/// opened them, not back under the pad.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn pad_layer_menus_open_at_the_pointer() {
+    use dreist_gui::keys::Key;
+    let (dir, files) = samples("pad-submenus");
+    let Some(mut d) = driver(1.0) else { return };
+    // Tall enough that a menu under the pad is not pushed in from the
+    // window's bottom edge.
+    d.resize(1400, 1000);
+    let pad = d.app().root.path_of("EditorPads").map(|m| [m, vec![0]].concat()).expect("pads");
+    let (x, y) = d.centre(&pad);
+    d.step("drop a sample on a pad");
+    d.drop_files(x, y, vec![files[0].clone()]);
+    for item in ["Clear pad layer", "Copy sample path", "Open parent folder in browser", "Save layer sample"] {
+        d.step("right click the pad");
+        d.right_click(&pad);
+        pick(&mut d, item);
+        assert!(d.app().menu.is_some(), "{item} opens a sub menu");
+        d.key(Key::Named("Escape"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    d.assert_clean();
+}
+
 /// Six short WAVs in a fresh folder.
 fn samples(name: &str) -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
     let dir = std::env::temp_dir().join(format!("einst-uiregress-{name}-{}", std::process::id()));
@@ -297,13 +333,57 @@ fn everyday_work_at_fractional_ui_scales() {
     run_configs("ui-scales", &[(None, 1.0, 125), (Some((1300, 800)), 2.0, 150)]);
 }
 
+/// The main menu's Keep slice info in the settings folder, picked (each
+/// frame checked), shows its check mark; the slicer's Done then saves into
+/// that folder, not next to the sample.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn slice_info_folder_option() {
+    use dreist_gui::keys::Key;
+    let (dir, files) = samples("slice-info");
+    let store = dir.join("Slice Info Store");
+    let places = dreist_engine::gsa::Places { folder: Some(store), keep: true };
+    dreist_engine::gsa::with_places(places.clone(), || {
+        let Some(mut d) = driver(1.0) else { return };
+        let grid = shown_named(&mut d, "GridButton").expect("main menu button");
+        let label = "Keep slice info in the settings folder";
+        let item = |d: &mut Driver<Hosted>| {
+            d.step("open the main menu");
+            d.click(&grid);
+            let m = d.app().menu.clone().expect("main menu");
+            let i = m.items.iter().position(|s| s.ends_with(label)).expect("menu item");
+            (m, i)
+        };
+        let (m, i) = item(&mut d);
+        assert_eq!(m.items[i], label, "off by default");
+        d.step("pick it");
+        d.app().menu = None;
+        d.s.event(&UiEvent::MenuSelected { anchor: m.anchor.clone(), name: "GridButton".into(), index: i });
+        d.frame();
+        let (m, i) = item(&mut d);
+        assert!(m.items[i].starts_with(dreist_gui::menu::CHECK), "checked: {:?}", m.items[i]);
+        d.key(Key::Named("Escape"));
+        d.frame();
+        d.step("open the slicer and press Done");
+        assert!(d.s.ed.open_slicer(&files[1]));
+        d.settle(30);
+        let ov = d.app().root.path_of("SlicerOverlay").expect("slicer");
+        let done = [ov.clone(), d.app().ctrl(&ov).and_then(|c| c.path_of("DoneButton")).expect("Done")].concat();
+        d.s.event(&UiEvent::Clicked { path: done, name: "DoneButton".into(), id: 0, on: false });
+        d.settle(30);
+        assert!(places.stored(&files[1]).is_some_and(|p| p.is_file()), "saved in the folder");
+        assert!(!files[1].with_extension("gsa").exists(), "nothing next to the sample");
+        d.assert_clean();
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Any part of the window repainted alone gives the pixels a whole frame
-/// gives, at whole scales (fractional ones once clip edges land on whole
-/// device pixels: the pattern track list's edge leaves a one-pixel seam).
+/// gives, at whole and fractional scales.
 #[test]
 #[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
 fn repainted_areas_match_whole_frames() {
-    for scale in [1.0f32, 2.0, 3.0] {
+    for scale in [1.0f32, 2.0, 0.75, 1.25, 1.5, 1.75, 2.5, 3.0] {
         let Some(mut d) = driver(scale) else { return };
         let (w, h) = d.app().size();
         for k in 0..60 {
@@ -337,6 +417,44 @@ fn open_tab_with(d: &mut Driver<Hosted>, overload: &str) -> Option<Vec<usize>> {
         }
     }
     None
+}
+
+/// Scenes launched while the song plays (not recording) leave the song
+/// view as it was (as Dreist #184); each frame checked while it plays on.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn scene_launches_leave_the_song_view_alone() {
+    use dreist_engine::songrec::SongEvent;
+    let run = |scenes: bool| {
+        let mut d = driver(1.0)?;
+        let body = open_tab_with(&mut d, "SongBody").expect("song view");
+        if let Some(power) = d.app().root.path_of("PowerButton").filter(|p| d.s.ed.app.shown(p)) {
+            d.step("song mode on");
+            d.click(&power);
+        }
+        d.s.playing = true;
+        for k in 0..24 {
+            if scenes && k == 4 {
+                d.step("launch a scene on every track");
+                let starts: Vec<SongEvent> = (0..8).map(|t| SongEvent::Started { track: t, pattern: t, time: 1.0, recording: false, phase: 0.0 }).collect();
+                d.s.ed.song_events(&starts);
+            }
+            if scenes && k == 12 {
+                d.step("the next scene stops every track's pattern");
+                let stops: Vec<SongEvent> = (0..8).map(|t| SongEvent::Stopped { track: t, pattern: t, time: 3.0, recording: false }).collect();
+                d.s.ed.song_events(&stops);
+            }
+            d.step(format!("song plays, frame {k}"));
+            d.frame();
+        }
+        d.assert_clean();
+        let r = d.app().abs_rect(&body);
+        d.s.ed.app.dirty = true;
+        let px = d.s.ed.render_frame(1.0).clone();
+        Some((r.y..r.y + r.h).flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y))).map(|(x, y)| px.pixel(x as u32, y as u32)).collect::<Vec<_>>())
+    };
+    let (Some(plain), Some(with_scenes)) = (run(false), run(true)) else { return };
+    assert!(plain == with_scenes, "the song view shows no parts for scene launches");
 }
 
 /// The song view: parts made by clicks, moved, resized and phased by drags

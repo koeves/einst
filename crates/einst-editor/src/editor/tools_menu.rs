@@ -22,6 +22,8 @@ pub(crate) enum MainAction {
     /// The diagnostics export to a file / to the clipboard.
     ExportDiagnostics,
     CopyDiagnostics,
+    /// Keep slice info in the settings folder (on / off).
+    SliceInfoFolder,
     /// Reset, confirmed.
     ConfirmReset,
     None,
@@ -101,6 +103,24 @@ impl Editor {
         }
     }
 
+    /// The slice info option's menu item, checked while on.
+    fn slice_info_item(&self) -> String {
+        let label = "Keep slice info in the settings folder";
+        if self.modals.options.bool(options::SLICE_INFO_OPTION, false) { format!("{}{label}", dreist_gui::menu::CHECK) } else { label.into() }
+    }
+
+    /// Slice info (`.gsa`) saved from now on goes to the settings folder's
+    /// `Slice Info` instead of next to the samples, or back; files already
+    /// saved stay where they are and are still read.
+    fn toggle_slice_info(&mut self) {
+        let on = !self.modals.options.bool(options::SLICE_INFO_OPTION, false);
+        self.modals.options.set(options::SLICE_INFO_OPTION, on);
+        if !cfg!(test) {
+            self.modals.options.save();
+            dreist_engine::gsa::configure(options::slice_info_places(&self.modals.options));
+        }
+    }
+
     fn main_items(&self) -> Vec<(String, MainAction)> {
         use MainAction::*;
         // v1's Grid menu ([re:3695e4]): About, Preferences, Reset, the
@@ -119,6 +139,7 @@ impl Editor {
             ("Transport options ▸".into(), TransportOptions),
             ("Find missing files...".into(), FindMissing),
             ("Export as audio...".into(), Export),
+            (self.slice_info_item(), SliceInfoFolder),
             ("Show MIDI console".into(), MidiConsole),
             (if self.perf_shown() { "Hide CPU and memory" } else { "Show CPU and memory" }.into(), Performance),
             ("Reset UI scale to 100%".into(), ResetScale),
@@ -225,6 +246,10 @@ impl Editor {
                     }
                     MainAction::PowerHold => {
                         self.toggle_power_hold();
+                        return false;
+                    }
+                    MainAction::SliceInfoFolder => {
+                        self.toggle_slice_info();
                         return false;
                     }
                     MainAction::ResetScale => {

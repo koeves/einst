@@ -149,8 +149,17 @@ impl Drop for EinstPlugin {
         // The next instance reports to the diagnostics log (the last one
         // stops the log's thread).
         dreist_engine::diag::release(self.diag_id);
+        // The last instance also stops the background jobs (preview
+        // decodes, waveforms, exports, searches) of every instance and
+        // waits for them.
+        if dreist_engine::diag::instances() == 0 && !dreist_engine::jobs::stop_all(JOBS_WAIT) {
+            nih_log!("background jobs still running at unload");
+        }
     }
 }
+
+/// How long the last instance waits for background jobs on its way out.
+const JOBS_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Messages applied while a rebuild is pending, with their queue tags
 /// (the number of rebuilds requested when each was queued): rebuild `n`'s
@@ -331,6 +340,7 @@ impl Plugin for EinstPlugin {
         ]);
         self.bridge.sample_rate.store(sr.to_bits(), std::sync::atomic::Ordering::Relaxed);
         let options = einst_editor::options::render_options();
+        dreist_engine::gsa::configure(einst_editor::options::slice_info_places(&einst_editor::options::Options::load()));
         if let Ok(mut bp) = self.bridge.project_path.lock() {
             *bp = self.project_path();
         }

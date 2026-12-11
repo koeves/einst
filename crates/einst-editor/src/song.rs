@@ -319,6 +319,9 @@ pub struct SongPanel {
     /// Timeline drag: operation 13 loop start, 14 loop end, 15 move loop,
     /// 16 marker; with the grab QN and the loop at the start.
     timeline: Option<(u8, f64, f64, f64)>,
+    /// Marker position last sent as the current time during a timeline
+    /// press while the song plays: mouse up jumps there once if it moved.
+    jumped: Option<f64>,
     body_w: std::cell::Cell<f32>,
     /// Song recording ([re:7b9cde]: one part per track being
     /// recorded, with whether the song played when it started) and the
@@ -444,6 +447,7 @@ impl SongPanel {
             rename: None,
             marker: 0.0,
             timeline: None,
+            jumped: None,
             body_w: std::cell::Cell::new(800.0),
             rec_state: 0,
             recording: Default::default(),
@@ -1152,6 +1156,8 @@ impl SongPanel {
                                 }
                                 _ => {
                                     self.marker = snap(qn);
+                                    // While playing only the marker follows the drag:
+                                    // mouse up jumps once, no resync per step.
                                     if song_of(model).active && !model.playing {
                                         out.push(msg(id::SET_CURRENT_TIME, &[], &[self.marker as f32]));
                                     }
@@ -1161,6 +1167,11 @@ impl SongPanel {
                         }
                         MouseKind::Up => {
                             self.timeline = None;
+                            if let Some(sent) = self.jumped.take() {
+                                if op == 16 && self.marker != sent && song_of(model).active && model.playing {
+                                    out.push(msg(id::SET_CURRENT_TIME, &[], &[self.marker as f32]));
+                                }
+                            }
                             return true;
                         }
                         _ => {}
@@ -1180,10 +1191,13 @@ impl SongPanel {
                         }
                     } else {
                         self.marker = quantize_round((qn / self.snap_qn()).round() * self.snap_qn()).max(0.0);
-                        // Current time reset [re:e9cde4]: with the song on and the
-                        // transport stopped, 0x1c `e_setCurrentTime`.
-                        if song.active && !model.playing {
+                        // Current time reset [re:e9cde4]: with the song on,
+                        // 0x1c `e_setCurrentTime`. The original does it only with
+                        // the transport stopped; Einst also jumps a playing song
+                        // there on purpose (the engine resyncs at the next block).
+                        if song.active {
                             out.push(msg(id::SET_CURRENT_TIME, &[], &[self.marker as f32]));
+                            self.jumped = model.playing.then_some(self.marker);
                         }
                         16
                     };
@@ -1627,11 +1641,19 @@ impl SongPanel {
         moved
     }
 
+    /// Parts being recorded show only while the recorder is armed or
+    /// records ([re:33a1fb]: the track body draws its open part only behind
+    /// the flag the tick sets to "record state not idle"); patterns started
+    /// otherwise (scenes, pads) are only tracked for retro record.
+    fn recording_shown(&self) -> bool {
+        self.rec_state != 0 && self.recording.iter().any(Option::is_some)
+    }
+
     /// Body-local x of the playback position line, or `None` when parts
     /// are being recorded (they grow with the position: the whole body
     /// changes).
     pub fn playhead_x(&self, pos: f64) -> Option<f32> {
-        if self.recording.iter().any(Option::is_some) {
+        if self.recording_shown() {
             return None;
         }
         Some((pos as f32 * self.zoom - self.scroll * self.zoom).round() + 0.5)
@@ -1802,17 +1824,14 @@ impl SongPanel {
                 }
             }
         }
-        // Parts being recorded (`SongPartRecordingStyle`) and retro parts
-        // (`SongPartRetroStyle`): fill and edge.
+        // Parts being recorded (`SongPartRecordingStyle`: fill and edge),
+        // while the recorder is armed or records. The retro buffer is never
+        // drawn ([re:33a1fb]: its draw flag is never set); it only waits
+        // for a Grab.
         let rec_col = (colour("SongPartRecordingStyle", "colFill", Colour::rgba(244, 116, 116, 255)), colour("SongPartRecordingStyle", "colBorder", border));
-        let retro_col = (colour("SongPartRetroStyle", "colFill", Colour::rgba(244, 116, 116, 160)), colour("SongPartRetroStyle", "colBorder", border));
         let grow = |p: &SongPart| model.song_pos.filter(|pos| *pos > p.start).map(|pos| pos - p.start).unwrap_or(p.length);
-        let extra = self
-            .recording
-            .iter()
-            .enumerate()
-            .filter_map(|(t, x)| x.as_ref().map(|(p, _)| (t, p.start, grow(p), rec_col)))
-            .chain(self.retro.iter().enumerate().flat_map(|(t, ps)| ps.iter().map(move |(p, _)| (t, p.start, p.length, retro_col))));
+        let shown = self.rec_state != 0;
+        let extra = self.recording.iter().enumerate().filter(|_| shown).filter_map(|(t, x)| x.as_ref().map(|(p, _)| (t, p.start, grow(p), rec_col)));
         for (t, start, length, (col, edge)) in extra {
             let y = TIMELINE_H + t as f32 * rh;
             let x0 = start as f32 * self.zoom - off;

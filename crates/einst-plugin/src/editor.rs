@@ -358,6 +358,7 @@ impl Editor for DreistEditor {
                 #[cfg(feature = "standalone")]
                 {
                     g.devices.host = Some(Box::new(crate::standalone::Host));
+                    dreist_gui::window::take_keyboard_focus(true);
                     let (app_items, menus) = g.menu_bar_items();
                     dreist_gui::menubar::install(einst_editor::product(), &app_items, &menus);
                 }
@@ -415,7 +416,8 @@ impl Editor for DreistEditor {
                     Command::ExportAudio { doc, samples, path, options, reveal, status } => {
                         let sr = f32::from_bits(bridge.sample_rate.load(std::sync::atomic::Ordering::Relaxed));
                         let sr = if sr > 0.0 { sr as u32 } else { 44100 };
-                        std::thread::spawn(move || {
+                        let st = status.clone();
+                        let spawned = dreist_engine::jobs::spawn("export", move || {
                             let samples = samples.unwrap_or_else(|| std::path::PathBuf::from("."));
                             match einst_editor::command::run_export(&doc, &samples, &path, sr, &options, status.as_ref()) {
                                 Ok(r) => {
@@ -432,6 +434,13 @@ impl Editor for DreistEditor {
                                 Err(e) => nih_log!("export failed: {e}"),
                             }
                         });
+                        // No thread: the export dialog shows the error.
+                        if let Err(e) = spawned {
+                            nih_log!("export failed: {e}");
+                            if let Some(Ok(mut g)) = st.as_ref().map(|s| s.lock()) {
+                                g.result = Some(Err(e.to_string()));
+                            }
+                        }
                     }
                     _ => {}
                 }

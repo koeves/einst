@@ -801,9 +801,23 @@ fn subdirs(p: &Path) -> Vec<PathBuf> {
     v
 }
 
+thread_local! {
+    static PINNED_DRIVES: std::cell::RefCell<Option<Vec<(String, PathBuf)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// List `drives` as the Drives category on this thread instead of the
+/// machine's mounted volumes (the screens golden, which must not change
+/// when a volume such as macOS's Recovery is mounted).
+pub fn pin_drives(drives: Vec<(String, PathBuf)>) {
+    PINNED_DRIVES.with(|d| *d.borrow_mut() = Some(drives));
+}
+
 /// The Drives category: the drive roots `A:` to `Z:` on Windows, else the
 /// mounted volumes under `/`.
 fn drives() -> Vec<(String, PathBuf)> {
+    if let Some(v) = PINNED_DRIVES.with(|d| d.borrow().clone()) {
+        return v;
+    }
     if cfg!(windows) {
         return (b'A'..=b'Z').map(|c| (format!("{}:", c as char), PathBuf::from(format!("{}:\\", c as char)))).filter(|(_, p)| p.is_dir()).collect();
     }
@@ -826,8 +840,27 @@ fn mounts(root: &Path, user: &str) -> Vec<(String, PathBuf)> {
     v.into_iter().filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), p))).collect()
 }
 
-fn hidden(p: &Path) -> bool {
-    p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(true)
+/// Whether the browser leaves `p` out: Windows' hidden attribute and the
+/// metadata macOS leaves on other drives there (a name may start with a
+/// dot), a leading dot elsewhere.
+pub(crate) fn hidden(p: &Path) -> bool {
+    let Some(name) = p.file_name() else { return true };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        mac_metadata(&name.to_string_lossy()) || std::fs::metadata(p).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
+    }
+    #[cfg(not(windows))]
+    name.to_string_lossy().starts_with('.')
+}
+
+/// The files macOS writes next to others on drives without its metadata
+/// (`._` resource forks, `.DS_Store`): not audio, though `._kick.wav`
+/// looks like it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn mac_metadata(name: &str) -> bool {
+    name.starts_with("._") || name == ".DS_Store"
 }
 
 fn sources(favourites: &[PathBuf], searches: &[String], shortlists: &[(String, Vec<PathBuf>)]) -> Vec<Source> {
@@ -1437,9 +1470,9 @@ impl Browser {
                 false
             }
             NavAction::ConfirmDelete => {
+                let places = dreist_engine::gsa::places();
                 for e in list(&dir).into_iter().filter(|e| !e.dir) {
-                    let g = e.path.with_extension("gsa");
-                    if g.exists() {
+                    for g in places.existing(&e.path) {
                         let _ = std::fs::remove_file(g);
                     }
                 }
@@ -1759,7 +1792,7 @@ impl Browser {
         let files_only = !sel.is_empty() && sel.iter().all(|e| !e.dir);
         let folders_only = !sel.is_empty() && sel.iter().all(|e| e.dir);
         let mut v = vec![("Select all".to_string(), FileAction::SelectAll), (String::new(), FileAction::None)];
-        let gsa = entry.as_ref().is_some_and(|e| e.path.with_extension("gsa").exists());
+        let gsa = entry.as_ref().is_some_and(|e| dreist_engine::gsa::places().find(&e.path).is_some());
         v.push((item("Delete slice information", gsa), FileAction::DeleteSliceInfo));
         v.push(("Delete all slice information in this folder".into(), FileAction::DeleteAllSliceInfo));
         if let (Some(d), false) = (&self.dir, listing) {
@@ -1835,9 +1868,9 @@ impl Browser {
             // [re:18f4de]: every selected row's `.gsa`.
             FileAction::ConfirmDelete { all } => {
                 let files: Vec<PathBuf> = if all { self.entries.iter().filter(|e| !e.dir).map(|e| e.path.clone()).collect() } else { self.menu_targets().into_iter().map(|e| e.path).collect() };
+                let places = dreist_engine::gsa::places();
                 for f in files {
-                    let g = f.with_extension("gsa");
-                    if g.exists() {
+                    for g in places.existing(&f) {
                         let _ = std::fs::remove_file(g);
                     }
                 }
@@ -2442,7 +2475,7 @@ impl Browser {
                     (item("Save as shortlist file", false), ShortAction::None),
                     (item("Collect files and export as favourite", items), ShortAction::Export),
                 ];
-                if self.short_sel.iter().filter_map(|&k| list.get(k)).any(|e| e.path.with_extension("gsa").exists()) {
+                if self.short_sel.iter().filter_map(|&k| list.get(k)).any(|e| dreist_engine::gsa::places().find(&e.path).is_some()) {
                     v.push((String::new(), ShortAction::None));
                     v.push(("Delete slice information".into(), ShortAction::DeleteSliceInfo));
                 }
@@ -2923,8 +2956,11 @@ impl Browser {
             ShortAction::Clear => edit(self, &|f| f.clear()),
             ShortAction::Export => self.export_request = Some((name, true)),
             ShortAction::DeleteSliceInfo => {
+                let places = dreist_engine::gsa::places();
                 for p in &sel {
-                    let _ = std::fs::remove_file(p.with_extension("gsa"));
+                    for g in places.existing(p) {
+                        let _ = std::fs::remove_file(g);
+                    }
                 }
             }
             ShortAction::None => return false,

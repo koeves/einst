@@ -61,6 +61,7 @@ sudo ./install.sh --system  # all users
 
 - **Blocked scripts**: `powershell -ExecutionPolicy Bypass -File .\install.ps1`.
 - **First launch**: if SmartScreen warns about the unsigned build, choose More info › Run anyway.
+- **REX files**: need the 64-bit REX Shared Library (Reason Studios).
 
 ### Linux
 
@@ -100,7 +101,7 @@ sudo ./install.sh --system  # all users
 - **Samples**: none included. Einst plays Geist v1 and Geist2 content (kits, presets, expansions).
 - **Drags out of the window**: macOS and Windows.
 - **Drops into the window**: macOS and Windows only.
-- **REX files**: macOS only.
+- **REX files**: macOS and Windows.
 - **Audio Unit**: macOS only. Send Note and Send CC do not reach Logic, which takes no MIDI out of an instrument.
 - **Wayland**: through XWayland.
 - **Unsigned builds**: macOS and Windows ask once before the first start.

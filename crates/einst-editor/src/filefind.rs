@@ -94,7 +94,8 @@ pub fn search_location(dir: &Path, share: f32, wanted: &[String], st: &std::sync
     let part = share / entries.len() as f32;
     for p in entries {
         let Ok(mut g) = st.lock() else { return true };
-        if g.abort {
+        // Cancel, or the library is about to unload.
+        if g.abort || dreist_engine::jobs::stopping() {
             return true;
         }
         g.current = p.to_string_lossy().into_owned();
@@ -226,7 +227,12 @@ impl FileFind {
                 g.done = true;
             }
         };
-        std::thread::spawn(job);
+        if dreist_engine::jobs::spawn("file-find", job).is_err() {
+            // No search runs: the panel shows it finished with nothing found.
+            if let Ok(mut g) = st.lock() {
+                g.done = true;
+            }
+        }
         self.set_child(app, "HoldingPanel", |c| c.visible = false);
         self.set_child(app, "ScanningPanel", |c| c.visible = true);
         self.set_child(app, "ScanLabel", |c| c.text.clear());
@@ -366,7 +372,7 @@ impl FileFind {
                 p.fill_rect(RectF::new(0.0, y, w, ROW), sel);
             }
             let name = match_name(&m.path).unwrap_or_default();
-            let shown = p.fonts.shorten(&font, &name, w - 8.0, dreist_gui::style::Shorten::End);
+            let shown = crate::midimap::cell_text(p.fonts, &font, &name, w - 8.0);
             p.text(RectF::new(4.0, y, w - 8.0, ROW), &shown, text, &font, HAlign::Left, VAlign::Center);
         }
         if s.bool(st, "optDrawBorder", false) {

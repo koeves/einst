@@ -459,6 +459,39 @@ fn song_recording_and_retro() {
     assert!((s.tracks[0][0].start - 2.0).abs() < 1e-9, "{:?}", s.tracks[0]);
 }
 
+/// Patterns started by scenes (not recording) draw nothing in the song
+/// view; parts being recorded show while recording (as Dreist #184).
+#[test]
+fn song_view_shows_only_parts_being_recorded() {
+    use dreist_engine::songrec::SongEvent;
+    crate::app::test_setup();
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    ed.model.editor_tab = crate::front::SONG_PAGE;
+    ed.sync();
+    song_mode_on(&mut ed);
+    let body = ed.app.root.path_of("SongBody").unwrap();
+    let r = ed.app.abs_rect(&body);
+    let shot = |ed: &mut Editor| {
+        ed.app.dirty = true;
+        let px = ed.render_frame(1.0).clone();
+        (r.y..r.y + r.h).flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y))).map(|(x, y)| px.pixel(x as u32, y as u32)).collect::<Vec<_>>()
+    };
+    ed.model.song_pos = Some(6.0);
+    let before = shot(&mut ed);
+    let starts: Vec<SongEvent> = (0..8).map(|t| SongEvent::Started { track: t, pattern: t, time: 1.5, recording: false, phase: 0.0 }).collect();
+    ed.song_events(&starts);
+    ed.song.as_mut().unwrap().tick(&ed.model);
+    assert!(shot(&mut ed) == before, "no parts drawn over the song");
+    // The next scene stops them: they go to the retro buffer (for a Grab)
+    // and still draw nothing.
+    let stops: Vec<SongEvent> = (0..8).map(|t| SongEvent::Stopped { track: t, pattern: t, time: 4.0, recording: false }).collect();
+    ed.song_events(&stops);
+    assert!(ed.song.as_ref().unwrap().has_retro(), "kept for a Grab");
+    assert!(shot(&mut ed) == before, "no retro parts drawn over the song");
+    ed.song_events(&[SongEvent::State(2), SongEvent::Started { track: 0, pattern: 0, time: 2.0, recording: true, phase: 0.0 }]);
+    assert!(shot(&mut ed) != before, "the part being recorded shows");
+}
+
 #[test]
 fn graph_rec_knob_writes_the_current_step() {
     crate::app::test_setup();
@@ -2747,6 +2780,52 @@ fn modulator_retrigger_flashes_its_source_button() {
     std::thread::sleep(std::time::Duration::from_millis(520));
     ed.animate();
     assert_eq!(ed.app.ctrl(&f).unwrap().attr_f32("alpha", 1.0), 0.0);
+}
+
+#[test]
+fn main_menu_toggles_keeping_slice_info_in_the_settings_folder() {
+    crate::app::test_setup();
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    let ob = front_path(&ed, "UtilityControls", "GridButton");
+    let open = |ed: &mut Editor| {
+        ed.handle(&UiEvent::Clicked { path: ob.clone(), name: "GridButton".into(), id: 0, on: false });
+        ed.app.menu.clone().unwrap().items
+    };
+    let items = open(&mut ed);
+    let i = items.iter().position(|s| s.ends_with("Keep slice info in the settings folder")).expect("menu item");
+    assert_eq!(items[i], "Keep slice info in the settings folder", "off by default");
+    ed.handle(&UiEvent::MenuSelected { anchor: ob.clone(), name: "GridButton".into(), index: i });
+    assert!(ed.modals.options.bool(options::SLICE_INFO_OPTION, false));
+    assert_eq!(open(&mut ed)[i], "✓ Keep slice info in the settings folder");
+    ed.handle(&UiEvent::MenuSelected { anchor: ob.clone(), name: "GridButton".into(), index: i });
+    assert!(!ed.modals.options.bool(options::SLICE_INFO_OPTION, true));
+}
+
+/// With the option on, the slicer's Done saves to the settings folder and
+/// reads that copy back; the sample's folder stays as it was.
+#[test]
+fn slice_info_stays_out_of_the_sample_folder_when_asked() {
+    crate::app::test_setup();
+    let tmp = std::env::temp_dir().join(format!("einst-slice-info-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (samples, store) = (tmp.join("Samples"), tmp.join("Slice Info"));
+    std::fs::create_dir_all(&samples).unwrap();
+    let f = samples.join("hits.wav");
+    let v: Vec<f32> = (0..44100).map(|i| if i % 11025 < 400 { 0.8 } else { 0.0 }).collect();
+    dreist_engine::write_wav(&f, 44100, &v, &v).unwrap();
+    let places = dreist_engine::gsa::Places { folder: Some(store.clone()), keep: true };
+    let stored = places.stored(&f).unwrap();
+    dreist_engine::gsa::with_places(places, || {
+        let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+        assert!(ed.open_slicer(&f));
+        let ov = ed.app.root.path_of("SlicerOverlay").expect("slicer overlay");
+        let done = [ov.clone(), ed.app.ctrl(&ov).unwrap().path_of("DoneButton").expect("Done")].concat();
+        ed.handle(&UiEvent::Clicked { path: done, name: "DoneButton".into(), id: 0, on: false });
+        assert!(stored.is_file(), "saved in the settings folder");
+        assert_eq!(std::fs::read_dir(&samples).unwrap().count(), 1, "only the sample in its folder");
+        assert_eq!(dreist_engine::gsa::SliceFile::load_for(&f), dreist_engine::gsa::SliceFile::load(&stored));
+    });
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]
@@ -5351,4 +5430,88 @@ fn right_click_menus_open_at_the_pointer() {
     assert!(seen > 0, "no right click opened a menu");
     bad.dedup_by(|a, b| a.split(": ").nth(1) == b.split(": ").nth(1));
     assert!(bad.is_empty(), "{} menus:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// Song timeline: a press jumps the song there, playing or stopped. While
+/// it plays a drag moves the marker only and the release jumps once.
+#[test]
+fn song_timeline_jumps_while_playing() {
+    use dreist_engine::binding::id;
+    use dreist_gui::app::MouseButton;
+    crate::app::test_setup();
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    ed.model.editor_tab = 2;
+    ed.sync();
+    song_mode_on(&mut ed);
+    let body = ed.app.root.path_of("SongBody").unwrap();
+    let (bx, by) = ed.app.origin(&body);
+    let (bx, by) = (bx as f32, by as f32);
+    let jumps = |ed: &mut Editor, evs: Vec<UiEvent>| -> Vec<f32> {
+        let mut out = Vec::new();
+        for e in evs {
+            ed.handle(&e);
+        }
+        for c in ed.take_commands() {
+            if let Command::Message(m) = c {
+                if m.kind == id::SET_CURRENT_TIME {
+                    out.push(m.value[0]);
+                }
+            }
+        }
+        out
+    };
+    for playing in [true, false] {
+        ed.model.playing = playing;
+        let ev = ed.app.mouse_move(bx + 64.0, by + 4.0);
+        jumps(&mut ed, ev);
+        let ev = ed.app.mouse_down(MouseButton::Left);
+        assert_eq!(jumps(&mut ed, ev).len(), 1, "playing {playing}: the press jumps");
+        let mut dragged = 0;
+        for k in 1..=4 {
+            let ev = ed.app.mouse_move(bx + 64.0 + k as f32 * 64.0, by + 4.0);
+            dragged += jumps(&mut ed, ev).len();
+        }
+        let ev = ed.app.mouse_up(MouseButton::Left);
+        let up = jumps(&mut ed, ev);
+        if playing {
+            assert_eq!(dragged, 0, "no jump per drag step while playing");
+            assert_eq!(up.len(), 1, "the release jumps once");
+            assert!(up[0] > 4.0, "to the dragged position: {up:?}");
+        } else {
+            assert!(dragged > 0, "stopped: the drag moves the current time");
+            assert!(up.is_empty());
+        }
+    }
+    // A press and release in place while playing: one jump only.
+    ed.model.playing = true;
+    let ev = ed.app.mouse_move(bx + 128.0, by + 4.0);
+    jumps(&mut ed, ev);
+    let ev = ed.app.mouse_down(MouseButton::Left);
+    assert_eq!(jumps(&mut ed, ev).len(), 1);
+    let ev = ed.app.mouse_up(MouseButton::Left);
+    assert!(jumps(&mut ed, ev).is_empty());
+}
+
+/// A folder whose name starts with a dot is listed on Windows unless
+/// Windows marks it hidden; elsewhere dot names stay hidden.
+#[test]
+fn browser_hides_what_the_system_hides() {
+    let dir = std::env::temp_dir().join(format!("einst-hidden-{}", std::process::id()));
+    let dot = dir.join(".ACS1 Loops (128 BPM)");
+    std::fs::create_dir_all(&dot).unwrap();
+    std::fs::create_dir_all(dir.join("Kicks")).unwrap();
+    assert!(!crate::browser::hidden(&dir.join("Kicks")));
+    assert_eq!(crate::browser::hidden(&dot), !cfg!(windows));
+    // macOS metadata stays out everywhere (a `._` file is no audio file).
+    for name in ["._Kick 1.wav", ".DS_Store"] {
+        std::fs::write(dir.join(name), b"").unwrap();
+        assert!(crate::browser::mac_metadata(name) && crate::browser::hidden(&dir.join(name)), "{name}");
+    }
+    assert!(!crate::browser::mac_metadata(".ACS1 Loops (128 BPM)") && !crate::browser::mac_metadata("Kick 1.wav"));
+    #[cfg(windows)]
+    {
+        let ok = std::process::Command::new("attrib").arg("+h").arg(dir.join("Kicks")).status().is_ok_and(|s| s.success());
+        assert!(!ok || crate::browser::hidden(&dir.join("Kicks")), "hidden attribute");
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
