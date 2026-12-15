@@ -140,6 +140,38 @@ fn pad_layer_menus_open_at_the_pointer() {
     d.assert_clean();
 }
 
+/// Same as koeves/dreist#248: the play mode and choke menus take the first
+/// pick on the new document's untouched layer and show it, each frame
+/// checked.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn play_mode_and_choke_menus_take_the_first_pick() {
+    let Some(mut d) = driver(1.0) else { return };
+    d.frame();
+    // The tab that shows the layer's setup.
+    let tabs = d.app().root.path_of(PAGES.1).expect("tabs");
+    for i in 0..d.app().ctrl(&tabs).map_or(0, |c| c.children.len()) {
+        if shown_named(&mut d, "PlayModeCombo").is_some() {
+            break;
+        }
+        d.step(format!("tab {i}"));
+        d.click(&[tabs.clone(), vec![i]].concat());
+    }
+    for (menu, label) in [("PlayModeCombo", "Looping"), ("CutModeCombo", "Engine group 2")] {
+        let path = shown_named(&mut d, menu).unwrap_or_else(|| panic!("{menu} on screen"));
+        d.step(format!("pick {label} in {menu}"));
+        d.click(&path);
+        pick(&mut d, label);
+        d.settle(2);
+        assert_eq!(d.app().ctrl(&path).unwrap().text, label, "{menu} shows the pick");
+    }
+    let (e, p, l) = (d.s.ed.model.engine, d.s.ed.model.pad[0], d.s.ed.model.layer[0]);
+    let n = d.s.ed.model.layer_node(e, p, l).expect("the layer");
+    assert_eq!(n.attr("PlaybackMode").map(dreist_dsp::voice::PlaybackMode::canonical), Some("Looping"));
+    assert_eq!(n.attr("CutMode"), Some("Engine group 2"));
+    d.assert_clean();
+}
+
 /// Six short WAVs in a fresh folder.
 fn samples(name: &str) -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
     let dir = std::env::temp_dir().join(format!("einst-uiregress-{name}-{}", std::process::id()));
