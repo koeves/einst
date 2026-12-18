@@ -398,6 +398,8 @@ pub struct FxPanel {
     built: Option<(Target, Vec<usize>)>,
     /// Open menu: the slot it acts on (None = the chain) and its item actions.
     menu: Option<(Option<usize>, Vec<Action>)>,
+    /// The menus a sub menu cascades from.
+    menu_levels: dreist_gui::menu::Cascade<(Option<usize>, Vec<Action>)>,
     /// A press on the slot bar: (x, y, slot, dragging).
     bar_press: Option<(f32, f32, usize, bool)>,
     resources: std::path::PathBuf,
@@ -479,6 +481,7 @@ impl FxPanel {
             fx_skins,
             built: None,
             menu: None,
+            menu_levels: Default::default(),
             bar_press: None,
             resources: dreist_formats::paths::skin_dir(),
             save_request: None,
@@ -961,7 +964,7 @@ impl FxPanel {
         let [e, p, l] = t.index();
         match ev {
             UiEvent::MenuSelected { anchor, index, .. } if anchor.starts_with(&self.host) => {
-                let Some((slot, actions)) = self.menu.take() else { return false };
+                let Some((slot, actions)) = self.menu_levels.pick(app, self.menu.take()) else { return false };
                 let Some(action) = actions.get(*index).cloned() else { return true };
                 if let Action::Option(param, value) = action {
                     let index = [e, p, l, slot.unwrap_or(0) as i32];

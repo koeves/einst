@@ -112,6 +112,8 @@ pub fn pattern_templates(resources: &std::path::Path) -> Vec<(String, Vec<bool>)
 pub struct PatMenu {
     /// Pattern or track index, actions, anchor.
     open: Option<(usize, Vec<Action>, Vec<usize>)>,
+    /// The same for each menu a sub menu cascades from.
+    levels: dreist_gui::menu::Cascade<(usize, Vec<Action>, Vec<usize>)>,
     /// "Extract groove from pattern" asked for this pattern (the editor
     /// runs the save dialog).
     pub groove: Option<usize>,
@@ -290,7 +292,7 @@ impl PatMenu {
                 self.apply(app, &path, model, clip, t, Action::InsertMenu, out)
             }
             UiEvent::MenuSelected { anchor, index, .. } if self.open.as_ref().is_some_and(|o| o.2 == *anchor) => {
-                let (n, actions, anchor) = self.open.take().unwrap();
+                let Some((n, actions, anchor)) = self.levels.pick(app, self.open.take()) else { return false };
                 let a = actions.get(*index).copied().unwrap_or(Action::None);
                 self.apply(app, &anchor, model, clip, n, a, out)
             }

@@ -162,7 +162,7 @@ impl Editor {
                 self.app.open_menu(path, items.into_iter().map(|(l, _)| l).collect(), None);
                 false
             }
-            UiEvent::MenuSelected { anchor, name, index } if name == "GridButton" && std::mem::take(&mut self.main_menu) => {
+            UiEvent::MenuSelected { anchor, name, index } if name == "GridButton" && self.main_levels.pick(&self.app, std::mem::take(&mut self.main_menu).then_some(true)).is_some() => {
                 let action = self.main_items().get(*index).map(|(_, a)| *a).unwrap_or(MainAction::None);
                 // [re:0aaa8a]: Reset asks first.
                 if action == MainAction::Reset {
