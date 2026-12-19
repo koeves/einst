@@ -614,6 +614,8 @@ impl Editor {
 #[cfg(feature = "window")]
 pub mod window;
 
+#[cfg(test)]
+mod automation_tests;
 pub mod screens;
 #[cfg(test)]
 mod screens_test;

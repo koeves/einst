@@ -133,7 +133,7 @@ pub struct PatternPanel {
     rng: u32,
     /// The automation controls' Edit / Live mode ([re:97ddc6]): Live keeps
     /// the knobs as the track lane's scale / compression / randomisation.
-    graph_live: bool,
+    pub(crate) graph_live: bool,
     /// Selected steps (track, step) and the rubber band being dragged.
     pub(crate) selection: std::collections::BTreeSet<(usize, usize)>,
     band: Option<((usize, usize), (usize, usize))>,
@@ -176,10 +176,10 @@ pub struct PatternPanel {
     pub multi: bool,
     /// MultiTrack lanes per (engine, track) ([re:b8d7a4])
     /// and the tracks whose automation is open ([re:f3a3ad]).
-    auto_lanes: std::collections::HashMap<(usize, usize), Vec<usize>>,
+    pub(crate) auto_lanes: std::collections::HashMap<(usize, usize), Vec<usize>>,
     /// The multi graph view's lane choices by slot ([re:725561]).
     graph_lanes: Vec<usize>,
-    auto_open: std::collections::HashSet<(usize, usize)>,
+    pub(crate) auto_open: std::collections::HashSet<(usize, usize)>,
     /// `AutomationControls.skin` for MultiTrack lane rows.
     auto_template: Option<Ctrl>,
     /// Lane slot whose GraphCombo menu is open: (track, slot).
@@ -540,6 +540,9 @@ pub struct PatternView {
     pub v_zoom: f32,
     pub h_scroll: usize,
     pub v_scroll: usize,
+    /// MultiTrack: pixels scrolled past at the top (opened tracks are
+    /// taller than the others, so it does not scroll by rows).
+    pub v_px: i32,
     /// Lane shown in the graph view ([re:7a8562]).
     pub lane: usize,
     /// Toolbar "Drag Edits..." lane ([re:8b6d77]).
@@ -548,7 +551,7 @@ pub struct PatternView {
 
 impl Default for PatternView {
     fn default() -> Self {
-        PatternView { h_zoom: 1, zoom: [1; 24], v_zoom: 1.0, h_scroll: 0, v_scroll: 0, lane: 0, drag_lane: 0 }
+        PatternView { h_zoom: 1, zoom: [1; 24], v_zoom: 1.0, h_scroll: 0, v_scroll: 0, v_px: 0, lane: 0, drag_lane: 0 }
     }
 }
 
@@ -660,6 +663,32 @@ pub(crate) fn lane_label(lane: usize) -> String {
     dreist_formats::STEP_LANES.get(lane).map(|s| crate::transmod::camel_words(s)).unwrap_or_default()
 }
 
+/// A MultiTrack graph row's height.
+const GRAPH_H: f32 = 75.0;
+
+/// The graph knobs under `c`. Edit: each move starts at the middle and the
+/// knob goes back there (not under a `pressing` pointer). `live`: they show
+/// the track's `[Offset, Comp, Rand]` amounts ([re:4e7c36]).
+fn graph_knobs(c: &mut Ctrl, pressing: bool, live: Option<[f32; 3]>) {
+    if let Some(g) = c.find_mut("ModeGroup") {
+        for (i, b) in g.children.iter_mut().enumerate() {
+            b.on = (i == 1) == live.is_some();
+        }
+    }
+    for (i, n) in ["ScaleKnob", "CompKnob", "RandKnob"].into_iter().enumerate() {
+        let Some(k) = c.find_mut(n) else { continue };
+        if let Some(amounts) = live {
+            k.set_attr("springTo", String::new());
+            k.value = amounts[i];
+        } else {
+            k.set_attr("springTo", "0.5".into());
+            if !pressing {
+                k.value = 0.5;
+            }
+        }
+    }
+}
+
 /// Grid geometry for the visible tracks.
 #[derive(Clone, Debug)]
 pub struct GridLayout {
@@ -683,6 +712,10 @@ pub struct GridLayout {
     pub track_y: Vec<f32>,
     /// MultiTrack graph rows below opened tracks.
     pub graphs: Vec<GraphRow>,
+    /// MultiTrack: the pixels scrolled past and the most there can be.
+    pub scroll: (i32, i32),
+    /// The visible part of the rows' height (the scroll bar's thumb).
+    pub page: f32,
 }
 
 impl GridLayout {
@@ -698,44 +731,62 @@ impl GridLayout {
         let visible_steps = ((w as f32 / step_w).floor() as usize).clamp(1, steps);
         let first_step = view.h_scroll.min(steps - visible_steps);
         let track_y = (0..rows_fit).map(|r| r as f32 * row_h).collect();
-        GridLayout { top_track: first + count - 1 - first_row, first_row, tracks: rows_fit, total_tracks: count, row_h, step_w, steps, first_step, visible_steps, track_y, graphs: Vec::new() }
+        GridLayout {
+            top_track: first + count - 1 - first_row,
+            first_row,
+            tracks: rows_fit,
+            total_tracks: count,
+            row_h,
+            step_w,
+            steps,
+            first_step,
+            visible_steps,
+            track_y,
+            graphs: Vec::new(),
+            scroll: (0, 0),
+            page: rows_fit as f32 / count as f32,
+        }
     }
 
     /// MultiTrack layout (inner panel height [re:cd1f67]): each opened
-    /// track is followed by its graph row, 75 px high; rows start at the
-    /// scrolled-to track.
+    /// track is followed by its graph rows. The rows are one tall column
+    /// scrolled by pixels until its end reaches the bottom, so the first
+    /// row can be partly (or, with its graphs in view, wholly) above the
+    /// grid.
     pub fn compute_multi(model: &Model, pat: &PatternData, w: i32, h: i32, lanes_of: &dyn Fn(usize) -> Vec<usize>) -> GridLayout {
         let mut lay = GridLayout::compute(model, pat, w, h);
         let view = model.pattern_view[model.engine];
         let (first, count) = model.visible_pads();
-        let graph_h = 75.0;
-        // Scrolling stops once the last track's rows reach the bottom.
-        let (mut below, mut last_first) = (0.0f32, 0);
-        for r in (0..count).rev() {
-            below += lay.row_h + lanes_of(first + count - 1 - r).len() as f32 * graph_h;
-            if below > h as f32 {
-                last_first = r + 1;
-                break;
-            }
-        }
-        let first_row = view.v_scroll.min(last_first.min(count.saturating_sub(1)));
-        let (mut y, mut track_y, mut graphs) = (0.0f32, Vec::new(), Vec::new());
-        for t in (first..first + count - first_row).rev() {
+        let top = first + count - 1;
+        let lanes: Vec<Vec<usize>> = (0..count).map(|r| lanes_of(top - r)).collect();
+        let total: f32 = lanes.iter().map(|l| lay.row_h + l.len() as f32 * GRAPH_H).sum();
+        let most = (total as i32 - h).max(0);
+        let scroll = view.v_px.clamp(0, most);
+        let (mut y, mut track_y, mut graphs, mut first_row) = (-scroll as f32, Vec::new(), Vec::new(), 0);
+        for (r, ls) in lanes.iter().enumerate() {
             if y >= h as f32 && !track_y.is_empty() {
                 break;
             }
+            let block = lay.row_h + ls.len() as f32 * GRAPH_H;
+            if y + block <= 0.0 && r + 1 < count {
+                y += block;
+                first_row = r + 1;
+                continue;
+            }
             track_y.push(y);
             y += lay.row_h;
-            for (slot, lane) in lanes_of(t).into_iter().enumerate() {
-                graphs.push(GraphRow { track: t, slot, lane, y, h: graph_h });
-                y += graph_h;
+            for (slot, &lane) in ls.iter().enumerate() {
+                graphs.push(GraphRow { track: top - r, slot, lane, y, h: GRAPH_H });
+                y += GRAPH_H;
             }
         }
-        lay.top_track = first + count - 1 - first_row;
+        lay.top_track = top - first_row;
         lay.first_row = first_row;
         lay.tracks = track_y.len().max(1);
         lay.track_y = if track_y.is_empty() { vec![0.0] } else { track_y };
         lay.graphs = graphs;
+        lay.scroll = (scroll, most);
+        lay.page = (h as f32 / total.max(1.0)).min(1.0);
         lay
     }
 
@@ -1093,6 +1144,10 @@ impl PatternPanel {
     /// ([re:4e7c36] [re:4e7c36]), the
     /// toolbar's swing 0 ([re:587c2e] [re:37b5f9]).
     pub fn reset_value(&self, path: &[usize], name: &str) -> Option<f32> {
+        // Graph Rec sits on the pad mode column.
+        if name == INSTO_GRAPH {
+            return Some(0.5);
+        }
         if !path.starts_with(&self.page) {
             return None;
         }
@@ -1212,6 +1267,18 @@ impl PatternPanel {
         (0..n).map(|i| self.graph_lanes.get(i).copied().unwrap_or(i)).collect()
     }
 
+    /// MultiTrack: scroll the least needed to show `track` and its graphs,
+    /// the track's own row first.
+    fn reveal(&self, app: &App, model: &mut Model, track: usize) {
+        let e = model.engine;
+        let Some(h) = self.grid.as_ref().and_then(|g| app.ctrl(g)).map(|c| c.rect.h) else { return };
+        let Some(lay) = self.layout(app, model) else { return };
+        let (first, count) = model.visible_pads();
+        let height = |t: usize| (lay.row_h + self.lanes(e, t).len() as f32 * GRAPH_H) as i32;
+        let top: i32 = (track + 1..first + count).map(height).sum();
+        model.pattern_view[e].v_px = lay.scroll.0.max(top + height(track) - h).min(top);
+    }
+
     /// Lanes shown under track `t` (none unless its automation is open).
     fn lanes(&self, e: usize, t: usize) -> Vec<usize> {
         if !self.auto_open.contains(&(e, t)) {
@@ -1227,6 +1294,7 @@ impl PatternPanel {
         o.set("PatternEditorViewMode", if multi { "MultiTrack" } else { "SingleGraph" });
         o.save();
         model.pattern_view[model.engine].v_scroll = 0;
+        model.pattern_view[model.engine].v_px = 0;
         self.rows_sig.clear();
     }
 
@@ -1256,25 +1324,15 @@ impl PatternPanel {
         let lane = lane_label(model.pattern_view[e].lane);
         set(app, "GraphCombo", &|c| c.text = lane.clone());
         // Live: the knobs show the lane's track amounts; the switch its mode.
+        let (live, pressing) = (self.graph_live, app.pressing());
+        let amounts = |t: usize, lane: usize| {
+            let lane_name = dreist_formats::params::STEP_LANES.get(lane).copied().unwrap_or("");
+            let tn = crate::padmenu::track_node(model, e, t);
+            live.then(|| ["Scal", "Comp", "Rand"].map(|s| tn.and_then(|n| n.f32(&format!("{lane_name}{s}"))).unwrap_or(0.5)))
+        };
         if let Some(ac) = app.root.path_of("SingleAutoControl") {
-            let live = self.graph_live;
-            let lane_name = dreist_formats::params::STEP_LANES.get(model.pattern_view[e].lane).copied().unwrap_or("");
-            let tn = crate::padmenu::track_node(model, e, model.pad[e]);
-            let amount = |suffix: &str| tn.and_then(|n| n.f32(&format!("{lane_name}{suffix}"))).unwrap_or(0.5);
-            let vals = [("ScaleKnob", amount("Scal")), ("CompKnob", amount("Comp")), ("RandKnob", amount("Rand"))];
             if let Some(c) = app.ctrl_mut(&ac) {
-                if let Some(g) = c.find_mut("ModeGroup") {
-                    for (i, b) in g.children.iter_mut().enumerate() {
-                        b.on = (i == 1) == live;
-                    }
-                }
-                if live {
-                    for (n, v) in vals {
-                        if let Some(k) = c.find_mut(n) {
-                            k.value = v;
-                        }
-                    }
-                }
+                graph_knobs(c, pressing, amounts(model.pad[e], model.pattern_view[e].lane));
             }
         }
         let res = RESOLUTION_NAMES.get(pat.resolution).copied().unwrap_or("1/16").to_string();
@@ -1327,8 +1385,14 @@ impl PatternPanel {
         let Some(g) = self.grid.as_ref().and_then(|g| app.ctrl(g)) else { return };
         let lay = self.layout_of(model, &pat, g.rect.w, g.rect.h);
         // Scroll bars: visible fraction and position.
-        let vfrac = lay.tracks as f32 / lay.total_tracks as f32;
-        let vpos = if lay.total_tracks > lay.tracks { lay.first_row as f32 / (lay.total_tracks - lay.tracks) as f32 } else { 0.0 };
+        let vfrac = lay.page;
+        let vpos = if lay.scroll.1 > 0 {
+            lay.scroll.0 as f32 / lay.scroll.1 as f32
+        } else if lay.total_tracks > lay.tracks {
+            lay.first_row as f32 / (lay.total_tracks - lay.tracks) as f32
+        } else {
+            0.0
+        };
         let hfrac = lay.visible_steps as f32 / lay.steps as f32;
         let hpos = if lay.steps > lay.visible_steps { lay.first_step as f32 / (lay.steps - lay.visible_steps) as f32 } else { 0.0 };
         set(app, "VScrollBar", &|c| {
@@ -1388,6 +1452,9 @@ impl PatternPanel {
                 let sel_track = row.attr("autoTrack").and_then(|v| v.parse::<usize>().ok()) == Some(selected);
                 if let Some(c) = row.find_mut("GraphCombo") {
                     c.text = lane_label(lane);
+                }
+                if let Some(t) = row.attr("autoTrack").and_then(|v| v.parse::<usize>().ok()) {
+                    graph_knobs(row, pressing, amounts(t, lane));
                 }
                 if let Some(c) = row.find_mut("HighlightPanel") {
                     c.style = if sel_track { "TrackSelectedStyle" } else { "TrackNotSelectedStyle" }.into();
@@ -1463,6 +1530,11 @@ impl PatternPanel {
                     None => false,
                 }
             }
+            // Each press of a graph knob starts from the lane as it is.
+            UiEvent::Pressed { name, .. } if matches!(name.as_str(), "ScaleKnob" | "CompKnob" | "RandKnob") => {
+                self.graph_snap = None;
+                false
+            }
             // Scale [re:214828] / compress [re:17ef9f] /
             // randomise [re:625a7d]: applied to the lane values copied
             // when the knob started moving, posted as 0xd6 per step.
@@ -1521,6 +1593,11 @@ impl PatternPanel {
                     *prev = off;
                 }
                 self.rng = rng;
+                // A wheel notch or a typed value is a whole move: the knob
+                // is back at its middle for the next one.
+                if !app.pressing() {
+                    self.graph_snap = None;
+                }
                 true
             }
             UiEvent::Clicked { path, name, .. }
@@ -1756,6 +1833,13 @@ impl PatternPanel {
                 true
             }
             UiEvent::Wheel { overload, dy, .. } if overload == "PatternGrid" => {
+                if self.multi {
+                    // A row's height a notch.
+                    let Some(lay) = self.layout(app, model) else { return false };
+                    let d = dy.signum() as i32 * lay.row_h as i32;
+                    model.pattern_view[e].v_px = (lay.scroll.0 - d).clamp(0, lay.scroll.1);
+                    return true;
+                }
                 let v = &mut model.pattern_view[e];
                 v.v_scroll = (v.v_scroll as i32 - dy.signum() as i32).max(0) as usize;
                 // Clamp through the layout.
@@ -1767,7 +1851,9 @@ impl PatternPanel {
             UiEvent::ValueChanged { name, value, .. } if name == "VScrollBar" || name == "HScrollBar" => {
                 let Some(lay) = self.layout(app, model) else { return false };
                 let v = &mut model.pattern_view[e];
-                if name == "VScrollBar" {
+                if name == "VScrollBar" && self.multi {
+                    v.v_px = (value * lay.scroll.1 as f32).round() as i32;
+                } else if name == "VScrollBar" {
                     v.v_scroll = (value * (lay.total_tracks - lay.tracks) as f32).round() as usize;
                 } else {
                     v.h_scroll = (value * (lay.steps - lay.visible_steps) as f32).round() as usize;
@@ -2427,6 +2513,7 @@ impl PatternPanel {
             if !self.auto_open.remove(&(e, t)) {
                 self.auto_open.insert((e, t));
                 self.auto_lanes.entry((e, t)).or_insert_with(|| vec![0]);
+                self.reveal(app, model, t);
             }
             return Some(true);
         }
@@ -2442,6 +2529,7 @@ impl PatternPanel {
             "AddButton" => {
                 let next = (0..dreist_engine::pattern::LANES).find(|l| !lanes.contains(l)).unwrap_or(0);
                 lanes.insert((slot + 1).min(lanes.len()), next);
+                self.reveal(app, model, t);
                 Some(true)
             }
             "RemoveButton" => {

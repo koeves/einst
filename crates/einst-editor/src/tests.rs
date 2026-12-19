@@ -5565,15 +5565,15 @@ fn multitrack_scrolling_stops_at_the_last_track() {
     ed.pattern.as_mut().expect("pattern panel").multi = true;
     let e = ed.model.engine;
     ed.model.pattern_view[e].v_zoom = 2.0;
-    ed.model.pattern_view[e].v_scroll = 15;
+    ed.model.pattern_view[e].v_px = 15 * 50;
     let first_row = |ed: &Editor| ed.pattern.as_ref().unwrap().layout_for(&ed.model, 800, 400).first_row;
     // 50 px rows: 8 fit, so the view starts at row 8 and ends at row 15.
     assert_eq!(first_row(&ed), 8);
-    ed.model.pattern_view[e].v_scroll = 3;
+    ed.model.pattern_view[e].v_px = 3 * 50;
     assert_eq!(first_row(&ed), 3);
     // Everything fits: no scrolling.
     ed.model.pattern_view[e].v_zoom = 1.0;
-    ed.model.pattern_view[e].v_scroll = 15;
+    ed.model.pattern_view[e].v_px = 15 * 50;
     assert_eq!(first_row(&ed), 0);
 }
 
