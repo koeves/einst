@@ -20,7 +20,17 @@ impl Editor {
     /// re-runs a drag, [re:313afa]).
     pub(crate) fn accelerator(&mut self, key: &str, mods: accel::Mods) -> bool {
         let o = &self.modals.options;
-        let Some(e) = accel::lookup(key, mods, o.bool("RespondToKeyboard", true), o.bool("RespondToExtendedKeyboard", false), self.menu_bar) else { return false };
+        // The file list pressed last has the keys: Return opens a folder
+        // without the extended keyboard option, and Backspace leaves it.
+        let list = self.app.list_keys();
+        if list && key == "backspace" {
+            if !mods.any() && (self.menu_bar || o.bool("RespondToKeyboard", true)) {
+                self.accelerator_message(0x15b);
+            }
+            return true;
+        }
+        let extended = o.bool("RespondToExtendedKeyboard", false) || (list && key == "enter");
+        let Some(e) = accel::lookup(key, mods, o.bool("RespondToKeyboard", true), extended, self.menu_bar) else { return false };
         self.run_action(e.action);
         true
     }

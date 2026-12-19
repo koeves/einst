@@ -1114,3 +1114,61 @@ fn browser_view_survives_a_new_window() {
     e.assert_clean();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Dreist #246: after a press in the file list the arrow keys step through
+/// it, the list following the selected row, Return opens a folder and
+/// Backspace leaves it. A press elsewhere gives the keys back.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn browser_keys_walk_the_file_list() {
+    use dreist_gui::app::MouseButton;
+    use dreist_gui::keys::Key;
+    let (dir, files) = samples("list-keys");
+    let sub = dir.join("a folder");
+    std::fs::create_dir_all(&sub).unwrap();
+    for i in 0..60 {
+        std::fs::copy(&files[0], sub.join(format!("file {i:02}.wav"))).unwrap();
+    }
+    let Some(mut d) = driver(1.0) else { return };
+    d.step("browse the folder");
+    d.s.ed.browser.as_mut().unwrap().browse(sub.clone());
+    d.s.ed.sync();
+    d.frame();
+    let list = find(&mut d, "BrowserFileList").expect("file list");
+    let r = d.app().abs_rect(&list);
+    let visible = (r.h as f32 / crate::browser::FILE_ROW) as usize;
+    let rows = |d: &Driver<Hosted>| d.s.ed.browser.as_ref().unwrap().selected_rows();
+    d.step("Down from nothing selected");
+    d.key(Key::Named("Down"));
+    assert_eq!(rows(&d).0, Some(0), "the first file");
+    d.step("press the first row");
+    d.click_at(r.x as f32 + 30.0, r.y as f32 + 8.0, MouseButton::Left);
+    for _ in 0..40 {
+        d.key(Key::Named("Down"));
+    }
+    let (sel, top) = rows(&d);
+    assert_eq!(sel, Some(40));
+    assert!((top..top + visible).contains(&40), "row 40 shows: {visible} rows from {top}");
+    for _ in 0..40 {
+        d.key(Key::Named("Up"));
+    }
+    assert_eq!(rows(&d), (Some(0), 0), "back at the top");
+    let before = d.s.ed.model.doc.clone();
+    d.step("Backspace");
+    d.key(Key::Named("Backspace"));
+    let shown = |d: &Driver<Hosted>| d.s.ed.browser.as_ref().unwrap().entry_paths();
+    let row = shown(&d).iter().position(|p| *p == sub).expect("the folder's parent");
+    assert!(d.s.ed.model.doc == before, "nothing is deleted");
+    d.step("Return on the folder");
+    while rows(&d).0.is_none_or(|i| i < row) {
+        d.key(Key::Named("Down"));
+    }
+    while rows(&d).0.is_some_and(|i| i > row) {
+        d.key(Key::Named("Up"));
+    }
+    d.key(Key::Named("Enter"));
+    assert!(shown(&d).contains(&sub.join("file 00.wav")), "inside the folder again");
+    assert!(d.app().list_keys());
+    d.assert_clean();
+    let _ = std::fs::remove_dir_all(&dir);
+}

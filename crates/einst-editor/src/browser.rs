@@ -2098,6 +2098,12 @@ impl Browser {
         self.entries.iter().map(|e| e.path.clone()).collect()
     }
 
+    /// The selected row and the first one shown.
+    #[cfg(test)]
+    pub fn selected_rows(&self) -> (Option<usize>, usize) {
+        (self.selected, self.scroll)
+    }
+
     /// Selected rows ([re:e4d468]).
     pub fn selection(&self) -> Vec<usize> {
         if self.multi.is_empty() { self.selected.into_iter().collect() } else { self.multi.clone() }
@@ -2688,9 +2694,13 @@ impl Browser {
                 "NextFileButton" | "PrevFileButton" => {
                     let n = self.entries.len();
                     if n > 0 {
-                        let cur = self.selected.unwrap_or(0);
-                        let i = if name == "NextFileButton" { (cur + 1).min(n - 1) } else { cur.saturating_sub(1) };
+                        let i = match self.selected {
+                            None => 0,
+                            Some(cur) if name == "NextFileButton" => (cur + 1).min(n - 1),
+                            Some(cur) => cur.saturating_sub(1),
+                        };
                         self.selected = Some(i);
+                        self.show_row(app, i);
                         if self.acts_on_press(&self.entries[i]) {
                             self.open(i, model, out);
                         }
@@ -3119,6 +3129,16 @@ impl Browser {
     pub fn scroll_by(&mut self, rows: i32) {
         let max = self.entries.len().saturating_sub(1);
         self.scroll = (self.scroll as i32 + rows).clamp(0, max as i32) as usize;
+    }
+
+    /// Scroll the file list as far as row `i` needs to show whole.
+    fn show_row(&mut self, app: &App, i: usize) {
+        fn height(c: &Ctrl) -> Option<i32> {
+            if c.overload == "BrowserFileList" { Some(c.rect.h) } else { c.children.iter().find_map(height) }
+        }
+        let h = app.ctrl(&self.page).and_then(height).unwrap_or(0);
+        let rows = ((h as f32 / FILE_ROW) as usize).max(1);
+        self.scroll = self.scroll.clamp((i + 1).saturating_sub(rows), i);
     }
 }
 
