@@ -292,7 +292,7 @@ pub fn copy_to_next(model: &mut Model, e: usize) -> Option<usize> {
     eng.children.retain(|c| !(c.class == "StepPattern" && c.name.as_deref() == Some(&format!("StepPattern{to}"))));
     eng.children.push(node);
     model.set_pattern_name(e, to, &name);
-    set_current_pattern(model, e, to);
+    set_current_pattern(&mut model.doc, e, to);
     Some(to)
 }
 
@@ -2070,7 +2070,7 @@ impl PatternPanel {
             UiEvent::Clicked { path, name, .. } if self.selectors.as_ref().is_some_and(|s| path.starts_with(s)) => {
                 let Some(n) = name.strip_prefix("Key").and_then(|n| n.parse::<i32>().ok()) else { return false };
                 out.push(msg(id::SELECT_PATTERN, &[e as i32, -1, -1, n], &[0.0]));
-                set_current_pattern(model, e, n as usize);
+                set_current_pattern(&mut model.doc, e, n as usize);
                 true
             }
             UiEvent::Clicked { path, name, on, .. } if path.starts_with(&self.page) => {
@@ -3166,8 +3166,8 @@ pub fn shaded(resolution: usize, st: usize) -> bool {
     shading_group(resolution).is_some_and(|g| (st / g) % 2 == 1)
 }
 
-pub(crate) fn set_current_pattern(model: &mut Model, e: usize, p: usize) {
-    let eng = model.doc.children.iter_mut().find(|c| c.class == "Engine" && c.name.as_deref() == Some(&format!("Engine{e}")));
+pub(crate) fn set_current_pattern(doc: &mut dreist_formats::Node, e: usize, p: usize) {
+    let eng = doc.children.iter_mut().find(|c| c.class == "Engine" && c.name.as_deref() == Some(&format!("Engine{e}")));
     if let Some(eng) = eng {
         if let Some(st) = eng.children.iter_mut().find(|c| c.class == "EngineState") {
             st.set("CurrentPattern", p);
