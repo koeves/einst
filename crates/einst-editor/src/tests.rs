@@ -850,19 +850,59 @@ fn undo_history_menu_steps_back() {
 }
 
 #[test]
-fn pattern_export_renders_the_engine_pattern() {
+fn pattern_export_asks_where_to_save() {
     crate::app::test_setup();
     let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
-    ed.patmenu.export = true;
-    ed.handle(&UiEvent::Wheel { path: vec![], overload: String::new(), dy: 0.0, dx: 0.0 });
-    let cmds = ed.take_commands();
-    assert!(cmds.iter().any(|c| matches!(c, Command::Play(false))));
     let e = ed.model.engine;
-    assert!(
-        cmds.iter().any(
-            |c| matches!(c, Command::ExportAudio { options, reveal: true, path, .. } if options.source == dreist_engine::export::Source::Engine(e) && path.extension().is_some_and(|x| x == "wav"))
-        )
-    );
+    let p = ed.model.current_pattern(e);
+    let wheel = UiEvent::Wheel { path: vec![], overload: String::new(), dy: 0.0, dx: 0.0 };
+    for (answer, want) in [(None, None), (Some("/tmp/a/Beat"), Some("/tmp/a/Beat.wav")), (Some("/tmp/a/B.wav"), Some("/tmp/a/B.wav"))] {
+        ed.dialogs = Some(Box::new(move |d| match d {
+            Dialog::ExportAudio { name, folder: false, .. } => {
+                assert_eq!(name, format!("Pattern {}", p + 1));
+                answer.map(Into::into)
+            }
+            d => panic!("{d:?}"),
+        }));
+        ed.patmenu.export = true;
+        ed.handle(&wheel);
+        let cmds = ed.take_commands();
+        assert_eq!(cmds.iter().any(|c| matches!(c, Command::Play(false))), want.is_some(), "a cancelled export leaves playback alone");
+        let path = cmds.iter().find_map(|c| match c {
+            Command::ExportAudio { options, path, .. } => {
+                assert_eq!(options.source, dreist_engine::export::Source::Engine(e));
+                Some(path.clone())
+            }
+            _ => None,
+        });
+        assert_eq!(path.as_deref(), want.map(std::path::Path::new));
+    }
+}
+
+/// Dreist #185: Alt while dragging a pattern out gives its audio.
+#[test]
+fn pattern_key_alt_drag_out_writes_a_wav() {
+    crate::app::test_setup();
+    let Some(mut ed) = demo_editor("Presets/Hollow.geist") else { return };
+    // A pattern that is not the engine's current one.
+    ed.model.engine = 3;
+    assert_eq!(ed.model.current_pattern(3), 0);
+    let k = ed.app.root.path_of("Key1").expect("the pattern's key");
+    ed.session_rate = 48000.0;
+    ed.model.samples = Some(dreist_formats::model::samples_dir(&demo("Presets/Hollow.geist")));
+    // An engine with its patterns switched off has audio to drag too.
+    for st in ed.model.doc.children.iter_mut().filter(|c| c.class == "Engine").flat_map(|c| &mut c.children).filter(|c| c.class == "EngineState") {
+        st.set("PatternPower", "false");
+    }
+    ed.app.mods.alt = true;
+    ed.handle(&UiEvent::DragOut { from: k });
+    let files = ed.app.drag_out.take().expect("files for the OS drag");
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].extension().and_then(|e| e.to_str()), Some("wav"));
+    let audio = dreist_engine::audio::load(&files[0]).expect("a readable file");
+    assert_eq!(audio.sample_rate, 48000.0);
+    assert!(audio.left.iter().any(|v| v.abs() > 0.01), "the pattern sounds");
+    let _ = std::fs::remove_file(&files[0]);
 }
 
 #[test]

@@ -172,6 +172,8 @@ pub struct Editor {
     pub closing: bool,
     /// Files being dragged in from outside the window.
     pub(crate) external_drag: Option<Vec<std::path::PathBuf>>,
+    /// The host's sample rate, for audio dragged out of the window.
+    pub session_rate: f32,
     /// Pattern key / engine selector drop highlights.
     pub(crate) drop_hl: dragdrop::DropHighlights,
     /// A drag dwelling over an engine selector or the pads, since when.
@@ -379,6 +381,7 @@ impl Editor {
             part_paths: Default::default(),
             drop_label: String::new(),
             external_drag: None,
+            session_rate: 44100.0,
             drop_hl: Default::default(),
             drag_dwell: None,
             model,
