@@ -104,7 +104,7 @@ pub struct Slicer {
     /// The LCD's page panel (`MainTabs`, which the slicer covers).
     main: Option<Vec<usize>>,
     pub open: bool,
-    file: Option<PathBuf>,
+    pub(crate) file: Option<PathBuf>,
     audio: Option<Audio>,
     /// All analysed slices (the `.gsa` / detector output).
     analysis: SliceFile,
@@ -269,7 +269,8 @@ impl Slicer {
         let mut analysis = match &rex_c {
             Some(c) => {
                 let mut a = SliceFile::new(n as u32);
-                a.slices = c.slices.iter().map(|&p| SlicePoint::manual(p as u32, false)).collect();
+                // The loop's own points come in locked, as v1 shows them.
+                a.slices = c.slices.iter().map(|&p| SlicePoint::manual(p as u32, true)).collect();
                 a.bpm = c.tempo;
                 a.bars = c.bars;
                 a
@@ -285,8 +286,12 @@ impl Slicer {
         self.file = Some(file.to_path_buf());
         self.view = (0, n as u32);
         self.selected = None;
-        self.snapshot = Some(model.doc.clone());
-        self.extracted = false;
+        // Another file while open: Cancel still goes back to the document
+        // from before the slicer opened, extractions included.
+        if !self.open || self.snapshot.is_none() {
+            self.snapshot = Some(model.doc.clone());
+            self.extracted = false;
+        }
         self.open = true;
         self.slices.clear();
         self.menu = None;
@@ -464,8 +469,16 @@ impl Slicer {
     }
 
     /// Cursor for the pointer over a slice marker.
-    pub fn hover_cursor(&self, app: &App, path: &[usize], overload: &str, x: f32, _y: f32) -> Option<dreist_gui::cursor::Cursor> {
-        if !self.mine(path) || overload != "EditorPreviewWaveEditor" {
+    pub fn hover_cursor(&self, app: &App, path: &[usize], overload: &str, x: f32, y: f32) -> Option<dreist_gui::cursor::Cursor> {
+        if !self.mine(path) {
+            return None;
+        }
+        if overload == "WaveDisplayZoomSlider" {
+            let (w, h) = app.ctrl(path).filter(|c| c.name == ZOOM_BAR).map(|c| (c.rect.w as f32, c.rect.h as f32))?;
+            let edge = crate::zoomslider::over_edge_within(self.view_frac(), w, h, x, y, crate::zoomslider::DISC_GRAB);
+            return Some(if edge { dreist_gui::cursor::Cursor::LeftRight } else { dreist_gui::cursor::Cursor::Arrow });
+        }
+        if overload != "EditorPreviewWaveEditor" {
             return None;
         }
         let w = app.ctrl(path).map(|c| c.rect.w as f32)?;
@@ -767,7 +780,7 @@ impl Slicer {
             UiEvent::Mouse { path, overload, kind, x, y } if self.mine(path) && overload == "WaveDisplayZoomSlider" && app.ctrl(path).is_some_and(|c| c.name == ZOOM_BAR) => {
                 let (w, h) = app.ctrl(path).map(|c| (c.rect.w as f32, c.rect.h as f32)).unwrap_or((1.0, 1.0));
                 match kind {
-                    MouseKind::Down => self.bar_drag = crate::zoomslider::hit(self.view_frac(), w, h, *x, *y).map(|m| (m, *x)),
+                    MouseKind::Down => self.bar_drag = crate::zoomslider::hit_within(self.view_frac(), w, h, *x, *y, crate::zoomslider::DISC_GRAB).map(|m| (m, *x)),
                     MouseKind::Drag => {
                         if let Some((mode, last)) = self.bar_drag {
                             let min = 64.0 / self.frames().max(64) as f32;

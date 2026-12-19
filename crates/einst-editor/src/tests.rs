@@ -3389,6 +3389,7 @@ fn rex_loops_slice_with_their_own_points_and_load_truncated_on_pads() {
     let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
     assert!(ed.slicer.start(&ed.model, &f));
     assert_eq!(ed.slicer.slices.len(), 14);
+    assert!(ed.slicer.slices.iter().all(|s| s.locked));
     // On a pad the layer refers to the ".truncated" composite.
     assert!(browser::load_sample_into_layer(&mut ed.model, 0, 0, 0, &f));
     let name = ed.model.layer_node(0, 0, 0).and_then(|n| n.attr("AudioFileName")).unwrap().to_string();
@@ -5514,4 +5515,104 @@ fn browser_hides_what_the_system_hides() {
         assert!(!ok || crate::browser::hidden(&dir.join("Kicks")), "hidden attribute");
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// MultiTrack scrolling stops once the last track's row is in sight.
+#[test]
+fn multitrack_scrolling_stops_at_the_last_track() {
+    crate::app::test_setup();
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    ed.pattern.as_mut().expect("pattern panel").multi = true;
+    let e = ed.model.engine;
+    ed.model.pattern_view[e].v_zoom = 2.0;
+    ed.model.pattern_view[e].v_scroll = 15;
+    let first_row = |ed: &Editor| ed.pattern.as_ref().unwrap().layout_for(&ed.model, 800, 400).first_row;
+    // 50 px rows: 8 fit, so the view starts at row 8 and ends at row 15.
+    assert_eq!(first_row(&ed), 8);
+    ed.model.pattern_view[e].v_scroll = 3;
+    assert_eq!(first_row(&ed), 3);
+    // Everything fits: no scrolling.
+    ed.model.pattern_view[e].v_zoom = 1.0;
+    ed.model.pattern_view[e].v_scroll = 15;
+    assert_eq!(first_row(&ed), 0);
+}
+
+/// A step drag edits only the pressed track while the pointer passes over
+/// other rows, and a selection drag released outside the grid moves
+/// nothing, then or at a later release.
+#[test]
+fn step_drags_keep_their_track_and_end_outside_the_grid() {
+    use dreist_gui::app::MouseKind;
+    crate::app::test_setup();
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    let grid = ed.app.root.path_of("PatternGrid").unwrap();
+    let lay = ed.pattern.as_ref().unwrap().layout(&ed.app, &ed.model).unwrap();
+    let e = ed.model.engine;
+    let cur = ed.model.current_pattern(e);
+    let mouse = |ed: &mut Editor, kind: MouseKind, (x, y): (f32, f32)| ed.handle(&UiEvent::Mouse { path: grid.clone(), overload: "PatternGrid".into(), kind, x, y });
+    let at = |row: usize, s: usize| (lay.step_x(s) + 2.0, lay.row_y(row) + lay.row_h / 2.0);
+    let on = |ed: &Editor| {
+        let pat = ed.model.pattern(e, cur);
+        (0..pat.tracks.len()).flat_map(|t| (0..pat.steps as usize).map(move |s| (t, s))).filter(|&(t, s)| pat.tracks[t].steps[s].on).collect::<Vec<_>>()
+    };
+    ed.pattern.as_mut().unwrap().tool = crate::pattern::Tool::Multi;
+    let t = lay.track(1);
+    mouse(&mut ed, MouseKind::Down, at(1, 5));
+    for k in 1..=30 {
+        mouse(&mut ed, MouseKind::Drag, (at(1, 5).0, at(1, 5).1 + 10.0 * k as f32));
+    }
+    mouse(&mut ed, MouseKind::Up, (at(1, 5).0, at(1, 5).1 + 300.0));
+    assert_eq!(on(&ed), [(t, 5)]);
+    ed.pattern.as_mut().unwrap().selection = [(t, 5)].into_iter().collect();
+    mouse(&mut ed, MouseKind::Down, at(1, 5));
+    mouse(&mut ed, MouseKind::Up, (-20.0, -20.0));
+    assert_eq!(on(&ed), [(t, 5)]);
+    mouse(&mut ed, MouseKind::Up, at(3, 9));
+    assert_eq!(on(&ed), [(t, 5)], "the drag ended with the release outside");
+}
+
+/// A marker dragged past the layer display's edge stays in sight.
+#[test]
+fn the_wave_view_widens_to_a_dragged_marker() {
+    use dreist_gui::app::MouseKind;
+    crate::app::test_setup();
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    let dir = std::env::temp_dir().join(format!("einst-widen-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.wav");
+    let v: Vec<f32> = (0..44100).map(|i| (i as f32 * 0.05).sin()).collect();
+    dreist_engine::write_wav(&f, 44100, &v, &v).unwrap();
+    let e = ed.model.engine;
+    assert!(browser::load_sample_into_layer(&mut ed.model, e, 0, 0, &f));
+    ed.sync();
+    ed.render_frame(1.0);
+    let wp = wave_display(&ed);
+    let w = ed.app.ctrl(&wp).unwrap().rect.w as f32;
+    ed.inspector.set_view((0.0, 0.3));
+    let ev = |kind, x: f32| UiEvent::Mouse { path: wp.clone(), overload: "LayerWaveDisplay".into(), kind, x, y: 40.0 };
+    ed.handle(&ev(MouseKind::Down, 1.0));
+    ed.handle(&ev(MouseKind::Drag, w * 1.25));
+    let (v0, vl) = ed.inspector.view();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(v0 == 0.0 && (vl - 0.375).abs() < 0.01, "the view reaches the marker: {v0} + {vl}");
+}
+
+/// The path of the layer wave display.
+fn wave_display(ed: &Editor) -> Vec<usize> {
+    fn go(c: &dreist_gui::Ctrl, path: &mut Vec<usize>) -> bool {
+        if c.overload == "LayerWaveDisplay" {
+            return true;
+        }
+        for (i, k) in c.children.iter().enumerate() {
+            path.push(i);
+            if go(k, path) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    let mut p = Vec::new();
+    assert!(go(&ed.app.root, &mut p));
+    p
 }
