@@ -254,6 +254,17 @@ pub struct Editor {
     popup_paths: dreist_gui::app::PathCache,
 }
 
+/// An editor window's view beyond the document ([`Editor::view_state`]).
+#[derive(Clone, Debug, Default)]
+pub struct ViewState {
+    pad: [usize; model::ENGINES],
+    layer: [usize; model::ENGINES],
+    editor_tab: usize,
+    utility_tab: usize,
+    source: usize,
+    browser: Option<browser::BrowserView>,
+}
+
 #[derive(Debug)]
 pub struct EditorError(pub String);
 
@@ -566,6 +577,23 @@ impl Editor {
             self.slicer.extract(&mut self.model, slicer::Extract::Both, &mut self.outbox);
         }
         true
+    }
+
+    /// What this window shows beyond the document (tabs, selections, the
+    /// browser), for the plugin instance's next window.
+    pub fn view_state(&self) -> ViewState {
+        let m = &self.model;
+        ViewState { pad: m.pad, layer: m.layer, editor_tab: m.editor_tab, utility_tab: m.utility_tab, source: m.source, browser: self.browser.as_ref().map(browser::Browser::view_state) }
+    }
+
+    /// Show what [`Editor::view_state`] kept from an earlier window.
+    pub fn restore_view(&mut self, v: &ViewState) {
+        let m = &mut self.model;
+        (m.pad, m.layer, m.editor_tab, m.utility_tab, m.source) = (v.pad, v.layer, v.editor_tab, v.utility_tab, v.source);
+        if let (Some(b), Some(bv)) = (self.browser.as_mut(), &v.browser) {
+            b.restore_view(bv);
+        }
+        self.sync();
     }
 
     /// Replace the document (project loaded or reset).

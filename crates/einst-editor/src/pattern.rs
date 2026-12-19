@@ -709,7 +709,16 @@ impl GridLayout {
         let view = model.pattern_view[model.engine];
         let (first, count) = model.visible_pads();
         let graph_h = 75.0;
-        let first_row = view.v_scroll.min(count.saturating_sub(1));
+        // Scrolling stops once the last track's rows reach the bottom.
+        let (mut below, mut last_first) = (0.0f32, 0);
+        for r in (0..count).rev() {
+            below += lay.row_h + lanes_of(first + count - 1 - r).len() as f32 * graph_h;
+            if below > h as f32 {
+                last_first = r + 1;
+                break;
+            }
+        }
+        let first_row = view.v_scroll.min(last_first.min(count.saturating_sub(1)));
         let (mut y, mut track_y, mut graphs) = (0.0f32, Vec::new(), Vec::new());
         for t in (first..first + count - first_row).rev() {
             if y >= h as f32 && !track_y.is_empty() {
@@ -782,6 +791,12 @@ impl GridLayout {
 
     pub fn step_rect(&self, row: usize, step: usize) -> RectF {
         RectF::new(self.step_x(step), self.row_y(row), self.step_w, self.row_h)
+    }
+
+    /// The step column at `x`, clamped to the visible steps.
+    pub fn step_at(&self, x: f32) -> usize {
+        let r = self.step_range();
+        (self.first_step + (x.max(0.0) / self.step_w.max(1.0)) as usize).clamp(r.start, r.end.saturating_sub(1).max(r.start))
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<(usize, usize)> {
@@ -1806,10 +1821,19 @@ impl PatternPanel {
                     return self.graph_edit(app, model, path, *kind, *x, *y - gy, gh, t, l, &lay, out);
                 }
                 let pat = model.pattern(e, cur as usize);
-                let Some((track, step)) = lay.hit(*x, *y) else {
+                // A brush drag keeps its track wherever the pointer goes
+                // (other rows, outside the grid), so the vertical drag
+                // reaches the whole range ([re:8e5320]); in a mono pattern a
+                // one-shot brush follows the pointer's track.
+                let brushing = (*kind == MouseKind::Drag && self.erase.is_none() && self.band.is_none() && self.sel_drag.is_none() && self.insert_cycle.is_none()).then_some(self.brush).flatten();
+                let under = lay.hit(*x, *y);
+                let kept = brushing.filter(|b| under.is_none() || !pat.mono || b.gated).map(|b| (b.track, lay.step_at(*x)));
+                let Some((track, step)) = kept.or(under) else {
                     if *kind == MouseKind::Up {
                         self.brush = None;
                         self.band = None;
+                        self.erase = None;
+                        self.sel_drag = None;
                     }
                     return false;
                 };
@@ -1950,9 +1974,6 @@ impl PatternPanel {
                         // v1: in a mono pattern a one-shot brush paints the
                         // track under the pointer.
                         let mono = pat.mono && !b.gated;
-                        if b.track != track && !mono {
-                            return false;
-                        }
                         let start = out.len();
                         let i = step;
                         let (v, alt) = (self.brush_value, app.mods.alt);
