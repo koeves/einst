@@ -114,8 +114,44 @@ fn pick(d: &mut Driver<Hosted>, label: &str) {
     d.click_at(m.x + 10.0, m.y + h * (i as f32 + 0.5), MouseButton::Left);
 }
 
-/// The pad menu's layer sub menus open at the pointer, over the item that
-/// opened them, not back under the pad.
+/// [re:4c1d6e]: the pad menu's sub menus open beside their item while the
+/// pointer is over it and the pad menu stays; a plain item closes it,
+/// and a pick there acts on the pad. Each frame checked.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn pad_sub_menus_cascade_beside_their_item() {
+    let Some(mut d) = driver(1.0) else { return };
+    d.resize(1400, 1000);
+    let pad = d.app().root.path_of("EditorPads").map(|m| [m, vec![0]].concat()).expect("pads");
+    d.step("right click the pad");
+    d.right_click(&pad);
+    let root = d.app().menu.clone().expect("pad menu");
+    let row = |label: &str| {
+        let i = root.items.iter().position(|s| s.starts_with(label)).unwrap_or_else(|| panic!("{label} in {:?}", root.items));
+        (i, root.x + 10.0, root.y + 20.0 * i as f32 + 10.0)
+    };
+    let (clone, x, y) = row("Clone using pitching");
+    d.step("point at Clone using pitching");
+    d.move_to(x, y);
+    let m = d.app().menu.clone().expect("open");
+    assert_eq!(m.level(), 1, "a sub menu");
+    assert_eq!(m.parents[0].hover, Some(clone), "the pad menu stays, its item lit");
+    assert!(m.x == root.x + root.w - 2.0 || m.x == root.x + 2.0 - m.w, "beside the pad menu: {} {} {}", m.x, root.x, root.w);
+    assert_eq!(m.y, (root.y + 20.0 * clone as f32 - 4.0).min(d.app().root.rect.h as f32 - m.height()));
+    let (_, x, y) = row("Lock pad");
+    d.step("point at Lock pad");
+    d.move_to(x, y);
+    assert_eq!(d.app().menu.as_ref().map(|m| m.level()), Some(0), "the sub menu closed");
+    d.step("click Lock pad");
+    d.click_at(x, y, dreist_gui::app::MouseButton::Left);
+    assert!(d.app().menu.is_none());
+    let e = d.s.ed.model.engine;
+    assert!(crate::padmenu::pad_locked(&d.s.ed.model, e, 0), "the pad menu's pick acts on the pad");
+    d.assert_clean();
+}
+
+/// The pad menu's layer sub menus open beside the item that opened them
+/// ([re:4c1d6e]), not back under the pad.
 #[test]
 #[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
 fn pad_layer_menus_open_at_the_pointer() {
@@ -137,6 +173,38 @@ fn pad_layer_menus_open_at_the_pointer() {
         d.key(Key::Named("Escape"));
     }
     let _ = std::fs::remove_dir_all(&dir);
+    d.assert_clean();
+}
+
+/// Same as koeves/dreist#248: the play mode and choke menus take the first
+/// pick on the new document's untouched layer and show it, each frame
+/// checked.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn play_mode_and_choke_menus_take_the_first_pick() {
+    let Some(mut d) = driver(1.0) else { return };
+    d.frame();
+    // The tab that shows the layer's setup.
+    let tabs = d.app().root.path_of(PAGES.1).expect("tabs");
+    for i in 0..d.app().ctrl(&tabs).map_or(0, |c| c.children.len()) {
+        if shown_named(&mut d, "PlayModeCombo").is_some() {
+            break;
+        }
+        d.step(format!("tab {i}"));
+        d.click(&[tabs.clone(), vec![i]].concat());
+    }
+    for (menu, label) in [("PlayModeCombo", "Looping"), ("CutModeCombo", "Engine group 2")] {
+        let path = shown_named(&mut d, menu).unwrap_or_else(|| panic!("{menu} on screen"));
+        d.step(format!("pick {label} in {menu}"));
+        d.click(&path);
+        pick(&mut d, label);
+        d.settle(2);
+        assert_eq!(d.app().ctrl(&path).unwrap().text, label, "{menu} shows the pick");
+    }
+    let (e, p, l) = (d.s.ed.model.engine, d.s.ed.model.pad[0], d.s.ed.model.layer[0]);
+    let n = d.s.ed.model.layer_node(e, p, l).expect("the layer");
+    assert_eq!(n.attr("PlaybackMode").map(dreist_dsp::voice::PlaybackMode::canonical), Some("Looping"));
+    assert_eq!(n.attr("CutMode"), Some("Engine group 2"));
     d.assert_clean();
 }
 

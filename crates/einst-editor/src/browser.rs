@@ -335,6 +335,12 @@ pub struct Browser {
     menu_entry: Option<usize>,
     /// Actions of the open file list menu.
     menu: Vec<FileAction>,
+    /// The menus a sub menu cascades from: file list, source list, short
+    /// list, header Options and view menu states.
+    menu_levels: dreist_gui::menu::Cascade<Vec<FileAction>>,
+    source_levels: dreist_gui::menu::Cascade<(usize, Vec<SourceAction>)>,
+    header_levels: dreist_gui::menu::Cascade<u8>,
+    view_levels: dreist_gui::menu::Cascade<u8>,
     /// Header Options menu open ([re:5eecea]): 1 the
     /// menu, 2 its Preview output submenu.
     header_menu: u8,
@@ -1227,6 +1233,10 @@ impl Browser {
             shortlist_ok: false,
             menu_entry: None,
             menu: Vec::new(),
+            menu_levels: Default::default(),
+            source_levels: Default::default(),
+            header_levels: Default::default(),
+            view_levels: Default::default(),
             header_menu: 0,
             pane: Default::default(),
             source_menu: None,
@@ -2155,6 +2165,16 @@ impl Browser {
     }
 
     pub fn handle(&mut self, app: &mut App, model: &mut Model, ev: &UiEvent, out: &mut Vec<Command>) -> bool {
+        // [re:4c1d6e]: a pick in a menu a sub menu cascades from is that
+        // menu's.
+        if matches!(ev, UiEvent::MenuSelected { .. }) {
+            if self.view_menu != 0 {
+                self.view_menu = self.view_levels.pick(app, Some(self.view_menu)).unwrap_or(0);
+            }
+            if self.header_menu != 0 {
+                self.header_menu = self.header_levels.pick(app, Some(self.header_menu)).unwrap_or(0);
+            }
+        }
         if let Some(a) = self.pane.handle(app, &self.page, ev) {
             match a {
                 crate::search::PaneAction::Handled => {}
@@ -2227,7 +2247,7 @@ impl Browser {
                 true
             }
             UiEvent::MenuSelected { anchor, index, .. } if self.source_menu.is_some() && anchor.starts_with(&self.page) => {
-                let Some((i, actions)) = self.source_menu.take() else { return false };
+                let Some((i, actions)) = self.source_levels.pick(app, self.source_menu.take()) else { return false };
                 let a = actions.get(*index).copied().unwrap_or(SourceAction::None);
                 let anchor = anchor.clone();
                 self.source_action(app, &anchor, i, a)
@@ -2255,7 +2275,7 @@ impl Browser {
                 true
             }
             UiEvent::MenuSelected { anchor, index, .. } if anchor.starts_with(&self.page) && !self.menu.is_empty() => {
-                let a = std::mem::take(&mut self.menu).get(*index).copied().unwrap_or(FileAction::None);
+                let a = self.menu_levels.pick(app, Some(std::mem::take(&mut self.menu))).and_then(|m| m.get(*index).copied()).unwrap_or(FileAction::None);
                 let anchor = anchor.clone();
                 let r = self.file_action(app, &anchor, a, model, out);
                 if self.menu.is_empty() {
