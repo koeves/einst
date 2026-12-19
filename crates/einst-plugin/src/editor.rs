@@ -388,6 +388,7 @@ impl Editor for DreistEditor {
         let mut perf = PerfFeed::default();
         let link = Box::new(move |ed: &mut DreistGui, cmds: Vec<Command>| {
             trace.begin(ed);
+            ed.session_rate = bridge.sample_rate();
             // A new UI scale: ask the host for the new size (`size()` reads it).
             if ed.app.resize_request {
                 let (w, h) = ed.app.size();

@@ -75,7 +75,8 @@ jobs:
 
   issues:
     # The issues the released pull requests close ("Closes #N"): GitHub
-    # ignores the keywords on pull requests into dev
+    # ignores the keywords on pull requests into dev. Those of the
+    # dreist-commons pull requests that came with the submodule count too
     # (.github/release/close-issues.sh).
     needs: [version, release]
     if: needs.version.outputs.tag != '' && needs.release.result == 'success'
@@ -88,6 +89,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          submodules: recursive
       - name: Close the released issues
         env:
           GH_TOKEN: ${{ github.token }}
