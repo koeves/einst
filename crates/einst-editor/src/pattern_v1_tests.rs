@@ -151,7 +151,7 @@ fn horizontal_zoom_is_per_pattern() {
     let cur = ed.model.current_pattern(e);
     assert_eq!(ed.model.pattern_view[e].zoom_of(cur), 3, "one step per click");
     ed.model.engine_mut(e);
-    crate::pattern::set_current_pattern(&mut ed.model, e, cur + 1);
+    crate::pattern::set_current_pattern(&mut ed.model.doc, e, cur + 1);
     assert_eq!(ed.model.current_pattern(e), cur + 1);
     assert_eq!(ed.model.pattern_view[e].zoom_of(cur + 1), 1, "another pattern keeps its own");
     ed.sync();

@@ -27,6 +27,7 @@ Einst is a drum sampler, step sequencer and performance instrument: a Rust rebui
 - **Opens**: Geist v1 projects, kits, pads, engines and patterns, plus Geist2 and Dreist files.
 - **Saves**: its own `.einst` family (`.einst`, `.einstkit`, ...).
 - **Runs as**: VST3, CLAP and a standalone app on macOS, Windows and Linux, plus an Audio Unit (AUv2) on macOS for Logic Pro.
+- **Patterns in your DAW**: drag a pattern out as MIDI, or with Alt held as audio.
 
 ## Install
 
