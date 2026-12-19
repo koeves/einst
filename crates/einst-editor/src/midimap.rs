@@ -852,7 +852,7 @@ impl MidiMap {
             let cell = |i: usize| RectF::new(cols[i].0 + 4.0, y, cols[i].1 - 8.0, ROW);
             p.text(RectF::new(cols[0].0, y, cols[0].1, ROW), "\u{e922}", text, &icons, HAlign::Center, VAlign::Center);
             for (i, t) in [(1, row.locale()), (2, row.path.clone()), (3, row.name.clone())] {
-                let shown = p.fonts.shorten(&font, &t, cols[i].1 - 8.0, dreist_gui::style::Shorten::End);
+                let shown = cell_text(p.fonts, &font, &t, cols[i].1 - 8.0);
                 p.text(cell(i), &shown, text, &font, HAlign::Left, VAlign::Center);
             }
             if row.kind == 0 {
@@ -981,5 +981,27 @@ mod host_panel_tests {
         assert_eq!(host_param_label(&doc, 2), "Cutoff  (3)");
         add_binding(&mut doc, false, 2, 0, &proto, 0, "Global", "Gain", "Continuous");
         assert_eq!(host_param_label(&doc, 2), "Multi (3)");
+    }
+}
+
+/// A table cell's text cut to `width`: tables mark cut text with "..."
+/// (`Shorten::End` drops letters without one, as the original's style
+/// enum does).
+pub(crate) fn cell_text(fonts: &mut dreist_gui::text::Fonts, font: &FontSpec, t: &str, width: f32) -> String {
+    fonts.shorten(font, t, width, dreist_gui::style::Shorten::Ellipsis)
+}
+
+#[cfg(test)]
+mod cell_text_tests {
+    use super::cell_text;
+    use dreist_gui::style::FontSpec;
+
+    #[test]
+    fn table_cells_mark_cut_text_with_an_ellipsis() {
+        let mut fonts = dreist_gui::text::Fonts::new(std::path::Path::new("/nonexistent"));
+        let font = FontSpec { family: "Standard".into(), size: 10.0, bold: false };
+        let w = fonts.measure(&font, "Low...").0 + 0.01;
+        assert_eq!(cell_text(&mut fonts, &font, "Low Pass Filter", w), "Low...");
+        assert_eq!(cell_text(&mut fonts, &font, "Low", w), "Low", "text that fits stays whole");
     }
 }

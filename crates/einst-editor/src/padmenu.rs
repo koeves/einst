@@ -106,6 +106,8 @@ pub struct Clipboard {
 pub struct PadMenu {
     /// The pad the open menu is for, its item actions and anchor.
     open: Option<(usize, Vec<PadAction>, Vec<usize>)>,
+    /// The same for each menu a sub menu cascades from.
+    levels: dreist_gui::menu::Cascade<(usize, Vec<PadAction>, Vec<usize>)>,
 }
 
 impl PadMenu {
@@ -315,9 +317,9 @@ impl PadMenu {
         self.show(app, anchor, p, items);
     }
 
-    /// A menu item was chosen; submenus open as successive menus.
+    /// A menu item was chosen; sub menus cascade beside their item.
     pub fn select(&mut self, app: &mut App, anchor: &[usize], model: &mut Model, clip: &mut Clipboard, index: usize, out: &mut Vec<Command>) -> Outcome {
-        let Some((p, actions, _)) = self.open.take() else { return Outcome::default() };
+        let Some((p, actions, _)) = self.levels.pick(app, self.open.take()) else { return Outcome::default() };
         let a = actions.get(index).copied().unwrap_or(PadAction::None);
         let e = model.engine;
         let rebuild = |model: &mut Model, out: &mut Vec<Command>| out.push(model.rebuild_command());

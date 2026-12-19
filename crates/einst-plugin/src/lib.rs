@@ -149,9 +149,10 @@ impl Drop for EinstPlugin {
         // The next instance reports to the diagnostics log (the last one
         // stops the log's thread).
         dreist_engine::diag::release(self.diag_id);
-        // The last instance also waits for the background jobs (preview
-        // decodes, waveforms, exports, searches) of every instance.
-        if dreist_engine::diag::instances() == 0 && !dreist_engine::jobs::wait_idle(JOBS_WAIT) {
+        // The last instance also stops the background jobs (preview
+        // decodes, waveforms, exports, searches) of every instance and
+        // waits for them.
+        if dreist_engine::diag::instances() == 0 && !dreist_engine::jobs::stop_all(JOBS_WAIT) {
             nih_log!("background jobs still running at unload");
         }
     }
@@ -339,6 +340,7 @@ impl Plugin for EinstPlugin {
         ]);
         self.bridge.sample_rate.store(sr.to_bits(), std::sync::atomic::Ordering::Relaxed);
         let options = einst_editor::options::render_options();
+        dreist_engine::gsa::configure(einst_editor::options::slice_info_places(&einst_editor::options::Options::load()));
         if let Ok(mut bp) = self.bridge.project_path.lock() {
             *bp = self.project_path();
         }
@@ -647,7 +649,7 @@ impl ClapPlugin for EinstPlugin {
 impl Vst3Plugin for EinstPlugin {
     const VST3_CLASS_ID: [u8; 16] = *b"EinstRsDrumSmplr";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Instrument, Vst3SubCategory::Drum, Vst3SubCategory::Sampler];
-    /// Studio One routes no kAux output buses: the sub outputs are main buses.
+    /// Studio One routes no kAux output buses: there the sub outputs are main buses.
     const VST3_AUX_OUTPUTS_AS_MAIN: bool = true;
 }
 

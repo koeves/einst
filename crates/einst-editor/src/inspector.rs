@@ -458,6 +458,17 @@ impl Inspector {
         Ok(ins)
     }
 
+    /// The wave display's view (start, size).
+    #[cfg(test)]
+    pub fn view(&self) -> (f32, f32) {
+        self.view
+    }
+
+    #[cfg(test)]
+    pub fn set_view(&mut self, v: (f32, f32)) {
+        self.view = v;
+    }
+
     /// The layer of the selector row at or above `path`.
     fn row_of(&self, path: &[usize]) -> Option<usize> {
         self.rows.iter().position(|r| path.starts_with(r))
@@ -467,7 +478,7 @@ impl Inspector {
         let (w, h) = app.ctrl(path).map(|c| (c.rect.w as f32, c.rect.h as f32))?;
         match overload {
             "WaveDisplayZoomSlider" if app.ctrl(path).is_some_and(|c| c.attr("layerZoom").is_some()) => {
-                Some(if crate::zoomslider::over_edge(self.view, w, h, x, y) { Cursor::LeftRight } else { Cursor::Arrow })
+                Some(if crate::zoomslider::over_edge_within(self.view, w, h, x, y, crate::zoomslider::DISC_GRAB) { Cursor::LeftRight } else { Cursor::Arrow })
             }
             "LayerWaveDisplay" => {
                 let e = model.engine;
@@ -1010,7 +1021,7 @@ impl Inspector {
             // tempo, else [re:155b84]'s guess from the whole file's length.
             UiEvent::Clicked { path, name, .. } if self.in_params(path) && name == "FindBPMButton" => {
                 let Some(file) = model.layer_sample(e, p, l) else { return true };
-                let gsa = dreist_engine::gsa::SliceFile::load(&file.with_extension("gsa")).map(|a| a.bpm).filter(|b| *b > 0.0);
+                let gsa = dreist_engine::gsa::SliceFile::load_for(&file).map(|a| a.bpm).filter(|b| *b > 0.0);
                 let bpm = gsa.or_else(|| dreist_engine::audio::info(&file).map(|(frames, sr)| guess_bpm(frames as f32, sr))).unwrap_or(0.0);
                 let bpm = if bpm <= 0.0 { 120.0 } else { bpm as f64 };
                 let (_, dest) = self.stretch_bpm(model, e, p, l);
@@ -1292,6 +1303,12 @@ impl Inspector {
                         let orig = [m0.start, m0.end, m0.loop_start, m0.loop_end];
                         let k = (obj - 1) as usize;
                         out.push(msg(kinds[k], &idx, &[f as f32]));
+                        // Dragged past the display's edge: the view widens to
+                        // the marker at once.
+                        let at = f as f32 / span;
+                        if at < self.view.0 || at > self.view.0 + self.view.1 {
+                            self.view = crate::zoomslider::widen(self.view, at);
+                        }
                         // Alt moves the pair together (start/end, loop start/end).
                         if app.mods.alt {
                             let other = k ^ 1;
@@ -1374,7 +1391,7 @@ impl Inspector {
                 let min = self.layer_frames(model).map(|(_, n)| (64.0 / self.layer_rate(model).map_or(n as f32, |r| self.span(model, n, r)).max(1.0)).min(1.0)).unwrap_or(1.0);
                 match kind {
                     dreist_gui::app::MouseKind::Down => {
-                        self.zoom_drag = crate::zoomslider::hit(self.view, tw, h, *x, *y).map(|m| (m, *x));
+                        self.zoom_drag = crate::zoomslider::hit_within(self.view, tw, h, *x, *y, crate::zoomslider::DISC_GRAB).map(|m| (m, *x));
                         self.zoom_drag.is_some()
                     }
                     dreist_gui::app::MouseKind::Drag => {
@@ -1887,40 +1904,7 @@ fn envelope_points(model: &Model, e: usize, p: usize, l: usize, amp: bool, mode:
         decay_curve: lp(LP::AmpEnvDecayCurve, LP::FreeEnvDecayCurve),
         release_curve: lp(LP::AmpEnvReleaseCurve, LP::FreeEnvReleaseCurve),
     };
-    // Length-bound envelope: the AHR envelope laid over the played
-    // part (start..end marker).
-    if mode == "OneShotLengthBound" {
-        let n = 600u32;
-        let mut env = dreist_dsp::envelope::AhrEnvelope::default();
-        env.initialize(&params, n, 1, 1.0);
-        env.note_on();
-        let mut buf = vec![0.0f32; n as usize + 1];
-        env.process(&mut buf);
-        let span = (end_t - start_t).max(1e-6);
-        return buf.iter().enumerate().map(|(i, v)| (start_t + span * i as f32 / n as f32, *v)).collect();
-    }
-    let p4 = |x: f32| x * x * x * x;
-    let (a, d, hold, r) = (p4(params.attack) * 10.0, p4(params.decay) * 10.0, p4(params.hold) * 60.0, p4(params.release) * 15.0);
-    let gated = matches!(mode, "Gated" | "Looping");
-    let sustain_end = if gated { (start_t + a + d).max(end_t) - start_t } else { a + d + hold };
-    let total = (sustain_end + r).max(1e-3);
-    // Enough steps for a smooth curve.
-    let steps = 600usize;
-    let sr = steps as f32 / total;
-    let mut env = dreist_dsp::envelope::Envelope::new(sr);
-    env.initialize(&params, !gated, 1.0);
-    env.note_on();
-    let mut out = Vec::with_capacity(steps + 2);
-    let mut buf = [0.0f32; 1];
-    for i in 0..=steps {
-        let t = i as f32 / sr;
-        if gated && t >= sustain_end && i > 0 && (t - 1.0 / sr) < sustain_end {
-            env.note_off();
-        }
-        env.process(&mut buf);
-        out.push((start_t + t, buf[0]));
-    }
-    out
+    dreist_editor_core::envcurve::points(&params, mode, start_t, end_t)
 }
 
 /// Sampling mode: the whole take fills the display (the take's start and

@@ -310,6 +310,8 @@ pub struct SongPanel {
     quantize_mode: usize,
     /// Context menu actions and the right-click time.
     menu: Option<(Vec<MenuAction>, f64)>,
+    /// The menus a sub menu cascades from.
+    menu_levels: dreist_gui::menu::Cascade<(Vec<MenuAction>, f64)>,
     /// The part under the pointer when the context menu opened.
     menu_part: Option<(usize, SongPart)>,
     /// The pattern being renamed in the song page's box (track, pattern).
@@ -443,6 +445,7 @@ impl SongPanel {
             clipboard: Vec::new(),
             quantize_mode: 0,
             menu: None,
+            menu_levels: Default::default(),
             menu_part: None,
             rename: None,
             marker: 0.0,
@@ -1126,6 +1129,23 @@ impl SongPanel {
         })
     }
 
+    /// Zoom (pixels per quarter note) and scroll (the first visible
+    /// quarter note).
+    #[cfg(test)]
+    pub(crate) fn view(&self) -> (f32, f32) {
+        (self.zoom, self.scroll)
+    }
+
+    /// Zooms by 2^`steps` (one wheel notch = one zoom button press;
+    /// trackpad deltas zoom smoothly), within the zoom buttons' range,
+    /// keeping the quarter note at `x` (body px) under the pointer.
+    fn zoom_at(&mut self, x: f32, steps: f32) {
+        let zoom = (self.zoom * 2f32.powf(steps.clamp(-1.0, 1.0))).clamp(0.25, 512.0);
+        let qn = x / self.zoom + self.scroll;
+        self.zoom = zoom;
+        self.scroll = (qn - x / zoom).max(0.0);
+    }
+
     pub fn handle(&mut self, app: &mut App, model: &mut Model, ev: &UiEvent, out: &mut Vec<Command>) -> bool {
         // A press outside the open pattern popup closes it.
         if self.pattern_menu.is_some() {
@@ -1339,9 +1359,16 @@ impl SongPanel {
                 true
             }
             UiEvent::MenuSelected { index, .. } if self.menu.is_some() => {
-                let (actions, qn) = self.menu.take().unwrap();
+                let Some((actions, qn)) = self.menu_levels.pick(app, self.menu.take()) else { return false };
                 let a = actions.get(*index).copied().unwrap_or(MenuAction::None);
                 self.menu_action(app, model, a, qn, out)
+            }
+            // Cmd (Ctrl on Windows and Linux, either on macOS) + wheel:
+            // zoom about the pointer, one wheel notch per zoom button step.
+            UiEvent::Wheel { path, overload, dy, .. } if overload == "SongBody" && (app.mods.cmd || app.mods.ctrl) => {
+                let x = app.mouse_pos().0 - app.abs_rect(path).x as f32;
+                self.zoom_at(x, *dy);
+                true
             }
             UiEvent::Wheel { overload, dy, .. } if overload == "SongBody" => {
                 self.scroll = (self.scroll - dy * 4.0).max(0.0);
@@ -1641,11 +1668,19 @@ impl SongPanel {
         moved
     }
 
+    /// Parts being recorded show only while the recorder is armed or
+    /// records ([re:33a1fb]: the track body draws its open part only behind
+    /// the flag the tick sets to "record state not idle"); patterns started
+    /// otherwise (scenes, pads) are only tracked for retro record.
+    fn recording_shown(&self) -> bool {
+        self.rec_state != 0 && self.recording.iter().any(Option::is_some)
+    }
+
     /// Body-local x of the playback position line, or `None` when parts
     /// are being recorded (they grow with the position: the whole body
     /// changes).
     pub fn playhead_x(&self, pos: f64) -> Option<f32> {
-        if self.recording.iter().any(Option::is_some) {
+        if self.recording_shown() {
             return None;
         }
         Some((pos as f32 * self.zoom - self.scroll * self.zoom).round() + 0.5)
@@ -1816,17 +1851,14 @@ impl SongPanel {
                 }
             }
         }
-        // Parts being recorded (`SongPartRecordingStyle`) and retro parts
-        // (`SongPartRetroStyle`): fill and edge.
+        // Parts being recorded (`SongPartRecordingStyle`: fill and edge),
+        // while the recorder is armed or records. The retro buffer is never
+        // drawn ([re:33a1fb]: its draw flag is never set); it only waits
+        // for a Grab.
         let rec_col = (colour("SongPartRecordingStyle", "colFill", Colour::rgba(244, 116, 116, 255)), colour("SongPartRecordingStyle", "colBorder", border));
-        let retro_col = (colour("SongPartRetroStyle", "colFill", Colour::rgba(244, 116, 116, 160)), colour("SongPartRetroStyle", "colBorder", border));
         let grow = |p: &SongPart| model.song_pos.filter(|pos| *pos > p.start).map(|pos| pos - p.start).unwrap_or(p.length);
-        let extra = self
-            .recording
-            .iter()
-            .enumerate()
-            .filter_map(|(t, x)| x.as_ref().map(|(p, _)| (t, p.start, grow(p), rec_col)))
-            .chain(self.retro.iter().enumerate().flat_map(|(t, ps)| ps.iter().map(move |(p, _)| (t, p.start, p.length, retro_col))));
+        let shown = self.rec_state != 0;
+        let extra = self.recording.iter().enumerate().filter(|_| shown).filter_map(|(t, x)| x.as_ref().map(|(p, _)| (t, p.start, grow(p), rec_col)));
         for (t, start, length, (col, edge)) in extra {
             let y = TIMELINE_H + t as f32 * rh;
             let x0 = start as f32 * self.zoom - off;
@@ -1935,6 +1967,40 @@ mod tool_tests {
     const SHIFT: Mods = Mods { shift: true, cmd: false, alt: false, ctrl: false };
     const ALT: Mods = Mods { shift: false, cmd: false, alt: true, ctrl: false };
     const NONE: Mods = Mods { shift: false, cmd: false, alt: false, ctrl: false };
+
+    /// Cmd + a trackpad scroll over the song zooms smoothly (a fraction of a
+    /// zoom button step) about the pointer, within the buttons' range.
+    #[test]
+    fn song_cmd_trackpad_scroll_zooms_smoothly() {
+        let Some(mut ed) = editor() else { return };
+        let body = ed.app.root.path_of("SongBody").unwrap();
+        let (bx, by) = ed.app.origin(&body);
+        for ev in ed.app.mouse_move(bx as f32 + 200.0, by as f32 + 60.0) {
+            ed.handle(&ev);
+        }
+        let view = |ed: &Editor| ed.song.as_ref().unwrap().view();
+        let (z0, _) = view(&ed);
+        ed.app.mods.cmd = true;
+        // 9 px of trackpad scroll = half a wheel line.
+        for ev in ed.app.mouse_scroll(0.0, 9.0, false) {
+            ed.handle(&ev);
+        }
+        let (z, s) = view(&ed);
+        assert!((z / z0 - 2f32.sqrt()).abs() < 1e-3, "zoom {z0} -> {z}");
+        assert!((200.0 / z + s - 200.0 / z0).abs() < 1e-3, "the quarter note under the pointer stays");
+        for _ in 0..20 {
+            for ev in ed.app.mouse_scroll(0.0, 40.0, true) {
+                ed.handle(&ev);
+            }
+        }
+        assert_eq!(view(&ed).0, 512.0, "zoom in stops at the Zoom In button's limit");
+        for _ in 0..30 {
+            for ev in ed.app.mouse_scroll(0.0, -40.0, true) {
+                ed.handle(&ev);
+            }
+        }
+        assert_eq!(view(&ed).0, 0.25, "zoom out stops at the Zoom Out button's limit");
+    }
 
     #[test]
     fn draw_drag_extends_the_new_part() {

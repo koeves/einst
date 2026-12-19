@@ -197,8 +197,12 @@ pub struct Editor {
     knob_edit: Option<(Vec<usize>, String, i32, dreist_formats::params::Curve)>,
     /// The open File menu level (main menu or a submenu) and its actions.
     file_menu: Option<Vec<FileAction>>,
+    /// The file menus a sub menu cascades from.
+    file_levels: dreist_gui::menu::Cascade<Vec<FileAction>>,
     /// The main menu (`GridButton`) is open.
     main_menu: bool,
+    /// The main menu while a sub menu cascades from it.
+    main_levels: dreist_gui::menu::Cascade<bool>,
     /// Last file per part type and engine ([re:4196af] dialog paths): what
     /// "Save Engine" / "Save Kit" / … write to without asking.
     part_paths: std::collections::HashMap<(&'static str, usize), std::path::PathBuf>,
@@ -250,6 +254,17 @@ pub struct Editor {
     popup_paths: dreist_gui::app::PathCache,
 }
 
+/// An editor window's view beyond the document ([`Editor::view_state`]).
+#[derive(Clone, Debug, Default)]
+pub struct ViewState {
+    pad: [usize; model::ENGINES],
+    layer: [usize; model::ENGINES],
+    editor_tab: usize,
+    utility_tab: usize,
+    source: usize,
+    browser: Option<browser::BrowserView>,
+}
+
 #[derive(Debug)]
 pub struct EditorError(pub String);
 
@@ -279,6 +294,9 @@ impl Editor {
     /// "Einst"): the v1 layout (`front`) with its pages.
     pub fn new(theme: &str, model: Model) -> Result<Editor, EditorError> {
         app::install();
+        if !cfg!(test) {
+            dreist_engine::gsa::configure(options::slice_info_places(&options::Options::load()));
+        }
         let mut skin = Skin::load(&Skin::resources_dir(), theme).map_err(err)?;
         let mut root = front::root(&mut skin)?;
         let header = header::Header::build(&root);
@@ -355,7 +373,9 @@ impl Editor {
             engine_menu: None,
             knob_edit: None,
             file_menu: None,
+            file_levels: Default::default(),
             main_menu: false,
+            main_levels: Default::default(),
             part_paths: Default::default(),
             drop_label: String::new(),
             external_drag: None,
@@ -557,6 +577,23 @@ impl Editor {
             self.slicer.extract(&mut self.model, slicer::Extract::Both, &mut self.outbox);
         }
         true
+    }
+
+    /// What this window shows beyond the document (tabs, selections, the
+    /// browser), for the plugin instance's next window.
+    pub fn view_state(&self) -> ViewState {
+        let m = &self.model;
+        ViewState { pad: m.pad, layer: m.layer, editor_tab: m.editor_tab, utility_tab: m.utility_tab, source: m.source, browser: self.browser.as_ref().map(browser::Browser::view_state) }
+    }
+
+    /// Show what [`Editor::view_state`] kept from an earlier window.
+    pub fn restore_view(&mut self, v: &ViewState) {
+        let m = &mut self.model;
+        (m.pad, m.layer, m.editor_tab, m.utility_tab, m.source) = (v.pad, v.layer, v.editor_tab, v.utility_tab, v.source);
+        if let (Some(b), Some(bv)) = (self.browser.as_mut(), &v.browser) {
+            b.restore_view(bv);
+        }
+        self.sync();
     }
 
     /// Replace the document (project loaded or reset).

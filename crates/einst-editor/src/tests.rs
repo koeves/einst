@@ -459,6 +459,39 @@ fn song_recording_and_retro() {
     assert!((s.tracks[0][0].start - 2.0).abs() < 1e-9, "{:?}", s.tracks[0]);
 }
 
+/// Patterns started by scenes (not recording) draw nothing in the song
+/// view; parts being recorded show while recording (as Dreist #184).
+#[test]
+fn song_view_shows_only_parts_being_recorded() {
+    use dreist_engine::songrec::SongEvent;
+    crate::app::test_setup();
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    ed.model.editor_tab = crate::front::SONG_PAGE;
+    ed.sync();
+    song_mode_on(&mut ed);
+    let body = ed.app.root.path_of("SongBody").unwrap();
+    let r = ed.app.abs_rect(&body);
+    let shot = |ed: &mut Editor| {
+        ed.app.dirty = true;
+        let px = ed.render_frame(1.0).clone();
+        (r.y..r.y + r.h).flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y))).map(|(x, y)| px.pixel(x as u32, y as u32)).collect::<Vec<_>>()
+    };
+    ed.model.song_pos = Some(6.0);
+    let before = shot(&mut ed);
+    let starts: Vec<SongEvent> = (0..8).map(|t| SongEvent::Started { track: t, pattern: t, time: 1.5, recording: false, phase: 0.0 }).collect();
+    ed.song_events(&starts);
+    ed.song.as_mut().unwrap().tick(&ed.model);
+    assert!(shot(&mut ed) == before, "no parts drawn over the song");
+    // The next scene stops them: they go to the retro buffer (for a Grab)
+    // and still draw nothing.
+    let stops: Vec<SongEvent> = (0..8).map(|t| SongEvent::Stopped { track: t, pattern: t, time: 4.0, recording: false }).collect();
+    ed.song_events(&stops);
+    assert!(ed.song.as_ref().unwrap().has_retro(), "kept for a Grab");
+    assert!(shot(&mut ed) == before, "no retro parts drawn over the song");
+    ed.song_events(&[SongEvent::State(2), SongEvent::Started { track: 0, pattern: 0, time: 2.0, recording: true, phase: 0.0 }]);
+    assert!(shot(&mut ed) != before, "the part being recorded shows");
+}
+
 #[test]
 fn graph_rec_knob_writes_the_current_step() {
     crate::app::test_setup();
@@ -2750,6 +2783,52 @@ fn modulator_retrigger_flashes_its_source_button() {
 }
 
 #[test]
+fn main_menu_toggles_keeping_slice_info_in_the_settings_folder() {
+    crate::app::test_setup();
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    let ob = front_path(&ed, "UtilityControls", "GridButton");
+    let open = |ed: &mut Editor| {
+        ed.handle(&UiEvent::Clicked { path: ob.clone(), name: "GridButton".into(), id: 0, on: false });
+        ed.app.menu.clone().unwrap().items
+    };
+    let items = open(&mut ed);
+    let i = items.iter().position(|s| s.ends_with("Keep slice info in the settings folder")).expect("menu item");
+    assert_eq!(items[i], "Keep slice info in the settings folder", "off by default");
+    ed.handle(&UiEvent::MenuSelected { anchor: ob.clone(), name: "GridButton".into(), index: i });
+    assert!(ed.modals.options.bool(options::SLICE_INFO_OPTION, false));
+    assert_eq!(open(&mut ed)[i], "✓ Keep slice info in the settings folder");
+    ed.handle(&UiEvent::MenuSelected { anchor: ob.clone(), name: "GridButton".into(), index: i });
+    assert!(!ed.modals.options.bool(options::SLICE_INFO_OPTION, true));
+}
+
+/// With the option on, the slicer's Done saves to the settings folder and
+/// reads that copy back; the sample's folder stays as it was.
+#[test]
+fn slice_info_stays_out_of_the_sample_folder_when_asked() {
+    crate::app::test_setup();
+    let tmp = std::env::temp_dir().join(format!("einst-slice-info-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (samples, store) = (tmp.join("Samples"), tmp.join("Slice Info"));
+    std::fs::create_dir_all(&samples).unwrap();
+    let f = samples.join("hits.wav");
+    let v: Vec<f32> = (0..44100).map(|i| if i % 11025 < 400 { 0.8 } else { 0.0 }).collect();
+    dreist_engine::write_wav(&f, 44100, &v, &v).unwrap();
+    let places = dreist_engine::gsa::Places { folder: Some(store.clone()), keep: true };
+    let stored = places.stored(&f).unwrap();
+    dreist_engine::gsa::with_places(places, || {
+        let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+        assert!(ed.open_slicer(&f));
+        let ov = ed.app.root.path_of("SlicerOverlay").expect("slicer overlay");
+        let done = [ov.clone(), ed.app.ctrl(&ov).unwrap().path_of("DoneButton").expect("Done")].concat();
+        ed.handle(&UiEvent::Clicked { path: done, name: "DoneButton".into(), id: 0, on: false });
+        assert!(stored.is_file(), "saved in the settings folder");
+        assert_eq!(std::fs::read_dir(&samples).unwrap().count(), 1, "only the sample in its folder");
+        assert_eq!(dreist_engine::gsa::SliceFile::load_for(&f), dreist_engine::gsa::SliceFile::load(&stored));
+    });
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn dialogs_show_at_once_centred_and_titled() {
     crate::app::test_setup();
     let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
@@ -3310,6 +3389,7 @@ fn rex_loops_slice_with_their_own_points_and_load_truncated_on_pads() {
     let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
     assert!(ed.slicer.start(&ed.model, &f));
     assert_eq!(ed.slicer.slices.len(), 14);
+    assert!(ed.slicer.slices.iter().all(|s| s.locked));
     // On a pad the layer refers to the ".truncated" composite.
     assert!(browser::load_sample_into_layer(&mut ed.model, 0, 0, 0, &f));
     let name = ed.model.layer_node(0, 0, 0).and_then(|n| n.attr("AudioFileName")).unwrap().to_string();
@@ -5423,10 +5503,116 @@ fn browser_hides_what_the_system_hides() {
     std::fs::create_dir_all(dir.join("Kicks")).unwrap();
     assert!(!crate::browser::hidden(&dir.join("Kicks")));
     assert_eq!(crate::browser::hidden(&dot), !cfg!(windows));
+    // macOS metadata stays out everywhere (a `._` file is no audio file).
+    for name in ["._Kick 1.wav", ".DS_Store"] {
+        std::fs::write(dir.join(name), b"").unwrap();
+        assert!(crate::browser::mac_metadata(name) && crate::browser::hidden(&dir.join(name)), "{name}");
+    }
+    assert!(!crate::browser::mac_metadata(".ACS1 Loops (128 BPM)") && !crate::browser::mac_metadata("Kick 1.wav"));
     #[cfg(windows)]
     {
         let ok = std::process::Command::new("attrib").arg("+h").arg(dir.join("Kicks")).status().is_ok_and(|s| s.success());
         assert!(!ok || crate::browser::hidden(&dir.join("Kicks")), "hidden attribute");
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// MultiTrack scrolling stops once the last track's row is in sight.
+#[test]
+fn multitrack_scrolling_stops_at_the_last_track() {
+    crate::app::test_setup();
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    ed.pattern.as_mut().expect("pattern panel").multi = true;
+    let e = ed.model.engine;
+    ed.model.pattern_view[e].v_zoom = 2.0;
+    ed.model.pattern_view[e].v_scroll = 15;
+    let first_row = |ed: &Editor| ed.pattern.as_ref().unwrap().layout_for(&ed.model, 800, 400).first_row;
+    // 50 px rows: 8 fit, so the view starts at row 8 and ends at row 15.
+    assert_eq!(first_row(&ed), 8);
+    ed.model.pattern_view[e].v_scroll = 3;
+    assert_eq!(first_row(&ed), 3);
+    // Everything fits: no scrolling.
+    ed.model.pattern_view[e].v_zoom = 1.0;
+    ed.model.pattern_view[e].v_scroll = 15;
+    assert_eq!(first_row(&ed), 0);
+}
+
+/// A step drag edits only the pressed track while the pointer passes over
+/// other rows, and a selection drag released outside the grid moves
+/// nothing, then or at a later release.
+#[test]
+fn step_drags_keep_their_track_and_end_outside_the_grid() {
+    use dreist_gui::app::MouseKind;
+    crate::app::test_setup();
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    let grid = ed.app.root.path_of("PatternGrid").unwrap();
+    let lay = ed.pattern.as_ref().unwrap().layout(&ed.app, &ed.model).unwrap();
+    let e = ed.model.engine;
+    let cur = ed.model.current_pattern(e);
+    let mouse = |ed: &mut Editor, kind: MouseKind, (x, y): (f32, f32)| ed.handle(&UiEvent::Mouse { path: grid.clone(), overload: "PatternGrid".into(), kind, x, y });
+    let at = |row: usize, s: usize| (lay.step_x(s) + 2.0, lay.row_y(row) + lay.row_h / 2.0);
+    let on = |ed: &Editor| {
+        let pat = ed.model.pattern(e, cur);
+        (0..pat.tracks.len()).flat_map(|t| (0..pat.steps as usize).map(move |s| (t, s))).filter(|&(t, s)| pat.tracks[t].steps[s].on).collect::<Vec<_>>()
+    };
+    ed.pattern.as_mut().unwrap().tool = crate::pattern::Tool::Multi;
+    let t = lay.track(1);
+    mouse(&mut ed, MouseKind::Down, at(1, 5));
+    for k in 1..=30 {
+        mouse(&mut ed, MouseKind::Drag, (at(1, 5).0, at(1, 5).1 + 10.0 * k as f32));
+    }
+    mouse(&mut ed, MouseKind::Up, (at(1, 5).0, at(1, 5).1 + 300.0));
+    assert_eq!(on(&ed), [(t, 5)]);
+    ed.pattern.as_mut().unwrap().selection = [(t, 5)].into_iter().collect();
+    mouse(&mut ed, MouseKind::Down, at(1, 5));
+    mouse(&mut ed, MouseKind::Up, (-20.0, -20.0));
+    assert_eq!(on(&ed), [(t, 5)]);
+    mouse(&mut ed, MouseKind::Up, at(3, 9));
+    assert_eq!(on(&ed), [(t, 5)], "the drag ended with the release outside");
+}
+
+/// A marker dragged past the layer display's edge stays in sight.
+#[test]
+fn the_wave_view_widens_to_a_dragged_marker() {
+    use dreist_gui::app::MouseKind;
+    crate::app::test_setup();
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
+    let dir = std::env::temp_dir().join(format!("einst-widen-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.wav");
+    let v: Vec<f32> = (0..44100).map(|i| (i as f32 * 0.05).sin()).collect();
+    dreist_engine::write_wav(&f, 44100, &v, &v).unwrap();
+    let e = ed.model.engine;
+    assert!(browser::load_sample_into_layer(&mut ed.model, e, 0, 0, &f));
+    ed.sync();
+    ed.render_frame(1.0);
+    let wp = wave_display(&ed);
+    let w = ed.app.ctrl(&wp).unwrap().rect.w as f32;
+    ed.inspector.set_view((0.0, 0.3));
+    let ev = |kind, x: f32| UiEvent::Mouse { path: wp.clone(), overload: "LayerWaveDisplay".into(), kind, x, y: 40.0 };
+    ed.handle(&ev(MouseKind::Down, 1.0));
+    ed.handle(&ev(MouseKind::Drag, w * 1.25));
+    let (v0, vl) = ed.inspector.view();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(v0 == 0.0 && (vl - 0.375).abs() < 0.01, "the view reaches the marker: {v0} + {vl}");
+}
+
+/// The path of the layer wave display.
+fn wave_display(ed: &Editor) -> Vec<usize> {
+    fn go(c: &dreist_gui::Ctrl, path: &mut Vec<usize>) -> bool {
+        if c.overload == "LayerWaveDisplay" {
+            return true;
+        }
+        for (i, k) in c.children.iter().enumerate() {
+            path.push(i);
+            if go(k, path) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    let mut p = Vec::new();
+    assert!(go(&ed.app.root, &mut p));
+    p
 }

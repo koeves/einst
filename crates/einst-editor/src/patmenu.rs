@@ -79,39 +79,14 @@ pub enum EditorRequest {
     Duplicate,
 }
 
-/// [re:24173a]: the `.patterntemplate`
-/// files of `<Resources>/Pattern Templates` as (name, steps on/off).
-pub fn pattern_templates(resources: &std::path::Path) -> Vec<(String, Vec<bool>)> {
-    let dir = resources.parent().unwrap_or(resources).join("Pattern Templates");
-    let mut files: Vec<std::path::PathBuf> =
-        std::fs::read_dir(&dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("patterntemplate"))).collect()).unwrap_or_default();
-    files.sort();
-    files
-        .iter()
-        .filter_map(|f| {
-            let text = std::fs::read_to_string(f).ok()?;
-            let root = Node::parse(&text).ok()?;
-            let n = if root.class == "InsertablePattern" { root } else { root.children.into_iter().find(|c| c.class == "InsertablePattern")? };
-            let bits: Vec<bool> = (0..).map_while(|i| n.attr(&format!("Element{i}")).map(|v| v.trim() == "true")).collect();
-            if bits.is_empty() {
-                return None;
-            }
-            // `<VString name="PatternName">text</VString>` (text content).
-            let name = text
-                .split_once("name=\"PatternName\">")
-                .and_then(|(_, r)| r.split_once('<'))
-                .map(|(t, _)| t.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
-            Some((name, bits))
-        })
-        .collect()
-}
+pub use dreist_editor_core::templates::pattern_templates;
 
 #[derive(Default)]
 pub struct PatMenu {
     /// Pattern or track index, actions, anchor.
     open: Option<(usize, Vec<Action>, Vec<usize>)>,
+    /// The same for each menu a sub menu cascades from.
+    levels: dreist_gui::menu::Cascade<(usize, Vec<Action>, Vec<usize>)>,
     /// "Extract groove from pattern" asked for this pattern (the editor
     /// runs the save dialog).
     pub groove: Option<usize>,
@@ -290,7 +265,7 @@ impl PatMenu {
                 self.apply(app, &path, model, clip, t, Action::InsertMenu, out)
             }
             UiEvent::MenuSelected { anchor, index, .. } if self.open.as_ref().is_some_and(|o| o.2 == *anchor) => {
-                let (n, actions, anchor) = self.open.take().unwrap();
+                let Some((n, actions, anchor)) = self.levels.pick(app, self.open.take()) else { return false };
                 let a = actions.get(*index).copied().unwrap_or(Action::None);
                 self.apply(app, &anchor, model, clip, n, a, out)
             }
@@ -465,7 +440,9 @@ impl PatMenu {
                 true
             }
             Action::InsertMenu => {
-                let items = pattern_templates(&dreist_formats::paths::skin_dir()).into_iter().enumerate().map(|(i, (name, _))| (name, Action::Insert(i), true)).collect();
+                // [re:7b2e94]: the templates as pictures of their steps.
+                let templates = pattern_templates(&dreist_formats::paths::skin_dir());
+                let items = dreist_editor_core::templates::insert_items(&templates).into_iter().enumerate().map(|(i, t)| (t, Action::Insert(i), true)).collect();
                 self.show(app, anchor, n, items);
                 false
             }
