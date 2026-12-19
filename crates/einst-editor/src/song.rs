@@ -1129,6 +1129,23 @@ impl SongPanel {
         })
     }
 
+    /// Zoom (pixels per quarter note) and scroll (the first visible
+    /// quarter note).
+    #[cfg(test)]
+    pub(crate) fn view(&self) -> (f32, f32) {
+        (self.zoom, self.scroll)
+    }
+
+    /// Zooms by 2^`steps` (one wheel notch = one zoom button press;
+    /// trackpad deltas zoom smoothly), within the zoom buttons' range,
+    /// keeping the quarter note at `x` (body px) under the pointer.
+    fn zoom_at(&mut self, x: f32, steps: f32) {
+        let zoom = (self.zoom * 2f32.powf(steps.clamp(-1.0, 1.0))).clamp(0.25, 512.0);
+        let qn = x / self.zoom + self.scroll;
+        self.zoom = zoom;
+        self.scroll = (qn - x / zoom).max(0.0);
+    }
+
     pub fn handle(&mut self, app: &mut App, model: &mut Model, ev: &UiEvent, out: &mut Vec<Command>) -> bool {
         // A press outside the open pattern popup closes it.
         if self.pattern_menu.is_some() {
@@ -1345,6 +1362,13 @@ impl SongPanel {
                 let Some((actions, qn)) = self.menu_levels.pick(app, self.menu.take()) else { return false };
                 let a = actions.get(*index).copied().unwrap_or(MenuAction::None);
                 self.menu_action(app, model, a, qn, out)
+            }
+            // Cmd (Ctrl on Windows and Linux, either on macOS) + wheel:
+            // zoom about the pointer, one wheel notch per zoom button step.
+            UiEvent::Wheel { path, overload, dy, .. } if overload == "SongBody" && (app.mods.cmd || app.mods.ctrl) => {
+                let x = app.mouse_pos().0 - app.abs_rect(path).x as f32;
+                self.zoom_at(x, *dy);
+                true
             }
             UiEvent::Wheel { overload, dy, .. } if overload == "SongBody" => {
                 self.scroll = (self.scroll - dy * 4.0).max(0.0);
@@ -1943,6 +1967,40 @@ mod tool_tests {
     const SHIFT: Mods = Mods { shift: true, cmd: false, alt: false, ctrl: false };
     const ALT: Mods = Mods { shift: false, cmd: false, alt: true, ctrl: false };
     const NONE: Mods = Mods { shift: false, cmd: false, alt: false, ctrl: false };
+
+    /// Cmd + a trackpad scroll over the song zooms smoothly (a fraction of a
+    /// zoom button step) about the pointer, within the buttons' range.
+    #[test]
+    fn song_cmd_trackpad_scroll_zooms_smoothly() {
+        let Some(mut ed) = editor() else { return };
+        let body = ed.app.root.path_of("SongBody").unwrap();
+        let (bx, by) = ed.app.origin(&body);
+        for ev in ed.app.mouse_move(bx as f32 + 200.0, by as f32 + 60.0) {
+            ed.handle(&ev);
+        }
+        let view = |ed: &Editor| ed.song.as_ref().unwrap().view();
+        let (z0, _) = view(&ed);
+        ed.app.mods.cmd = true;
+        // 9 px of trackpad scroll = half a wheel line.
+        for ev in ed.app.mouse_scroll(0.0, 9.0, false) {
+            ed.handle(&ev);
+        }
+        let (z, s) = view(&ed);
+        assert!((z / z0 - 2f32.sqrt()).abs() < 1e-3, "zoom {z0} -> {z}");
+        assert!((200.0 / z + s - 200.0 / z0).abs() < 1e-3, "the quarter note under the pointer stays");
+        for _ in 0..20 {
+            for ev in ed.app.mouse_scroll(0.0, 40.0, true) {
+                ed.handle(&ev);
+            }
+        }
+        assert_eq!(view(&ed).0, 512.0, "zoom in stops at the Zoom In button's limit");
+        for _ in 0..30 {
+            for ev in ed.app.mouse_scroll(0.0, -40.0, true) {
+                ed.handle(&ev);
+            }
+        }
+        assert_eq!(view(&ed).0, 0.25, "zoom out stops at the Zoom Out button's limit");
+    }
 
     #[test]
     fn draw_drag_extends_the_new_part() {
