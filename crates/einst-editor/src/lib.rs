@@ -281,6 +281,14 @@ fn err(e: impl std::fmt::Display) -> EditorError {
 }
 
 impl Editor {
+    /// Store an option at once.
+    pub fn save_option(&mut self, key: &str, value: &str) {
+        self.modals.options.set(key, value);
+        if !cfg!(test) {
+            self.modals.options.save();
+        }
+    }
+
     /// Show or hide the browser column ([`front::set_browser_visible`]).
     pub fn set_browser_hidden(&mut self, hidden: bool) {
         self.front.browser_hidden = hidden;

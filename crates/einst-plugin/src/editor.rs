@@ -18,6 +18,9 @@ pub use einst_editor::uistate::UiState;
 
 #[derive(Default)]
 pub struct Bridge {
+    /// A size the app's window took (window pixels, `w << 32 | h`; 0 = none
+    /// pending), for the open editor to follow.
+    pub host_size: AtomicU64,
     /// Commands for the audio thread, each with the number of rebuilds
     /// requested when it was queued: the documents of those rebuilds
     /// predate it (see `EinstPlugin::replay`).
@@ -280,10 +283,54 @@ pub struct DreistEditor {
     pub host_keys: std::sync::Mutex<Option<Arc<dreist_gui::hostkeys::HostKeys>>>,
 }
 
+/// The standalone app's window can be sized: the layout scales with it. A
+/// plugin's window stays v1's fixed one.
+const APP_WINDOW: bool = cfg!(feature = "standalone");
+
+/// Option: the size the user gave the app's window ("width,height" in window
+/// pixels), empty when it is the layout's own.
+const WINDOW_SIZE: &str = "StandaloneWindowSize";
+
+/// The smallest size of the app's window: half the layout.
+const MIN_APP_WINDOW: (u32, u32) = (SIZE.0 / 2, SIZE.1 / 2);
+
+/// [`WINDOW_SIZE`] as stored, no smaller than the minimum.
+fn parse_size(s: &str) -> Option<(u32, u32)> {
+    let (w, h) = s.split_once(',')?;
+    Some((w.trim().parse::<u32>().ok()?.max(MIN_APP_WINDOW.0), h.trim().parse::<u32>().ok()?.max(MIN_APP_WINDOW.1)))
+}
+
+/// The app's window was sized: the layout follows, and the size is kept for
+/// the next start once it has settled.
+#[derive(Default)]
+struct WindowSize {
+    changed: Option<std::time::Instant>,
+}
+
+impl WindowSize {
+    /// `host` is the size the window took (`w << 32 | h`; 0 = none new).
+    fn follow(&mut self, ed: &mut DreistGui, host: u64) {
+        if host != 0 {
+            ed.app.set_fit_window((host >> 32) as u32, host as u32);
+            ed.app.resize_request = true;
+            self.changed = Some(std::time::Instant::now());
+        }
+    }
+
+    /// The option's new value, when it is time to store it.
+    fn settled(&mut self, ed: &DreistGui) -> Option<String> {
+        self.changed.take_if(|t| ed.closing || t.elapsed() >= SYNC_INTERVAL)?;
+        Some(ed.app.window_sized_by_user().map(|(w, h)| format!("{w},{h}")).unwrap_or_default())
+    }
+}
+
 /// The window's size: v1's fixed size × the UI scale
 /// (`LastEditorScaleFactor`).
 fn startup_size() -> (u32, u32) {
     let o = einst_editor::options::Options::load();
+    if let Some(size) = APP_WINDOW.then(|| parse_size(&o.string(WINDOW_SIZE, ""))).flatten() {
+        return size;
+    }
     let ui = o.int("LastEditorScaleFactor", 100).clamp(50, 300) as f64 / 100.0;
     ((SIZE.0 as f64 * ui).round() as u32, (SIZE.1 as f64 * ui).round() as u32)
 }
@@ -353,7 +400,10 @@ impl Editor for DreistEditor {
                 // The window the host keeps from the last open: a small one
                 // had the browser hidden.
                 let px = self.size.load(std::sync::atomic::Ordering::Relaxed);
-                if px != 0 {
+                if APP_WINDOW {
+                    let (w, h) = self.size();
+                    g.app.set_fit_window(w, h);
+                } else if px != 0 {
                     let ui = g.app.ui_scale.max(0.25) as f64;
                     if ((px >> 32) as f64 / ui) < SIZE.0 as f64 * 0.9 {
                         g.set_browser_hidden(true);
@@ -386,15 +436,26 @@ impl Editor for DreistEditor {
         let mut previews: std::collections::VecDeque<Arc<dreist_dsp::voice::SampleData>> = Default::default();
         let mut trace = DirtyTrace::new();
         let mut perf = PerfFeed::default();
+        let mut window_size = WindowSize::default();
         let link = Box::new(move |ed: &mut DreistGui, cmds: Vec<Command>| {
             trace.begin(ed);
-            // A new UI scale: ask the host for the new size (`size()` reads it).
+            let host = bridge.host_size.swap(0, Ordering::AcqRel);
+            window_size.follow(ed, host);
+            if let Some(v) = window_size.settled(ed) {
+                ed.save_option(WINDOW_SIZE, &v);
+            }
+            // A new UI scale: ask the host for the new size (`size()` reads
+            // it), unless it is the window's own.
             if ed.app.resize_request {
-                let (w, h) = ed.app.size();
-                let ui = ed.app.ui_scale.max(0.25);
-                let px = (((w as f32 * ui).round() as u64) << 32) | (h as f32 * ui).round() as u64;
-                size.store(px, std::sync::atomic::Ordering::Relaxed);
-                context.request_resize();
+                let (w, h) = ed.app.window_size();
+                let px = ((w as u64) << 32) | h as u64;
+                if px != host {
+                    size.store(px, std::sync::atomic::Ordering::Relaxed);
+                    context.request_resize();
+                    if APP_WINDOW {
+                        window_size.changed = Some(std::time::Instant::now());
+                    }
+                }
             }
             let (mut structural, rt): (Vec<Command>, Vec<Command>) = cmds.into_iter().partition(Command::is_structural);
             if bridge.needs_newer_rebuild(&rt, &structural) {
@@ -606,6 +667,23 @@ impl Editor for DreistEditor {
         startup_size()
     }
 
+    /// The app's window only: a plugin's stays fixed.
+    fn min_size(&self) -> Option<(u32, u32)> {
+        APP_WINDOW.then_some(MIN_APP_WINDOW)
+    }
+
+    fn set_size(&self, width: u32, height: u32) -> bool {
+        if !APP_WINDOW {
+            return false;
+        }
+        let (w, h) = (width.max(MIN_APP_WINDOW.0), height.max(MIN_APP_WINDOW.1));
+        let px = ((w as u64) << 32) | h as u64;
+        if self.size.swap(px, Ordering::Relaxed) != px {
+            self.bridge.host_size.store(px, Ordering::Release);
+        }
+        (w, h) == (width, height)
+    }
+
     fn set_scale_factor(&self, factor: f32) -> bool {
         // Windows and Linux (macOS scales by itself and never calls this):
         // the host sizes its view from `size()` times this factor, so the
@@ -714,6 +792,44 @@ impl DirtyTrace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dreist #67: the app's window drives the layout's scale, its size is
+    /// kept for the next start, and a size of the layout's own is not.
+    #[test]
+    fn the_app_window_scales_the_layout_and_is_remembered() {
+        let Ok(mut ed) = DreistGui::new(dreist_gui::skin::default_theme(), Model::new(Node::new("root", None))) else { return };
+        let mut ws = WindowSize::default();
+        ed.app.ui_scale = 1.0;
+        ed.app.set_fit_window(SIZE.0, SIZE.1);
+        ws.follow(&mut ed, 0);
+        assert!(!ed.app.resize_request && ws.settled(&ed).is_none());
+        ws.follow(&mut ed, (2270 << 32) | 1400);
+        assert!(ed.app.resize_request);
+        assert_eq!(ed.app.view(), (2.0, 0.0, 60.0));
+        assert_eq!(ed.app.size(), (SIZE.0 as i32, SIZE.1 as i32), "the layout itself stays");
+        assert_eq!(ws.settled(&ed), None, "still being dragged");
+        ed.closing = true;
+        let stored = ws.settled(&ed).expect("stored when the window closes");
+        assert_eq!(parse_size(&stored), Some((2270, 1400)));
+        assert_eq!(ws.settled(&ed), None, "stored once");
+        ws.follow(&mut ed, ((SIZE.0 as u64) << 32) | SIZE.1 as u64);
+        assert_eq!(ws.settled(&ed).as_deref(), Some(""));
+        assert_eq!(parse_size(""), None);
+        assert_eq!(parse_size("10,5000"), Some((MIN_APP_WINDOW.0, 5000)));
+    }
+
+    /// Only the app's window can be sized: hosts see v1's fixed window.
+    #[test]
+    fn only_the_app_window_is_resizable() {
+        let bridge = Arc::new(Bridge::default());
+        let ed = DreistEditor { bridge, theme: String::new(), params: Default::default(), size: Default::default(), host_scale: 1f32.to_bits().into(), host_keys: Default::default() };
+        assert_eq!(ed.min_size(), APP_WINDOW.then_some(MIN_APP_WINDOW));
+        assert_eq!(ed.set_size(1500, 900), APP_WINDOW);
+        if APP_WINDOW {
+            assert_eq!(ed.size(), (1500, 900));
+            assert_eq!(ed.bridge.host_size.swap(0, Ordering::AcqRel), (1500 << 32) | 900);
+        }
+    }
 
     fn doc(tempo: u32) -> Node {
         Node::parse(&format!("<root version=\"3000\"><TimeInfo Tempo=\"{tempo}\" /></root>")).unwrap()
