@@ -62,9 +62,7 @@ pub fn handle(app: &mut App, model: &mut Model, ev: &UiEvent, out: &mut Vec<Comm
                 "PadMode" => {
                     let label = PAD_MODE_LABELS[(*index).min(5)];
                     out.push(Command::SetPadMode { engine: e, mode: PadMode::from_name(label) });
-                    if let Some(n) = model.doc.children.iter_mut().find(|c| c.class == "Engine" && c.name.as_deref() == Some(&format!("Engine{e}"))) {
-                        n.set("EnginePadMode", label);
-                    }
+                    model.engine_mut(e).set("EnginePadMode", label);
                 }
                 "PlayMode" => out.push(msg(id::SET_LAYER_PLAY_MODE, &[e as i32, p as i32, l as i32], &[*index as f32])),
                 "Choke" => out.push(msg(id::SET_LAYER_CUT_MODE, &[e as i32, p as i32, l as i32], &[*index as f32])),

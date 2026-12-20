@@ -1003,10 +1003,6 @@ pub fn sample_stem(file: &Path) -> String {
 /// its layers' files) or it has no samples, and it has at most one sample.
 /// Returns whether the sample was loaded.
 pub fn load_sample_into_layer(model: &mut Model, e: usize, p: usize, l: usize, file: &Path) -> bool {
-    let locked = |n: Option<&Node>| n.is_some_and(Node::locked);
-    if locked(model.pad_node(e, p)) || locked(model.layer_node(e, p, l)) {
-        return false;
-    }
     // [re:b277e3]: a REX file loads as
     // "<file>.truncated" (slices at their musical positions, see
     // `dreist_engine::rex`).
@@ -1017,6 +1013,16 @@ pub fn load_sample_into_layer(model: &mut Model, e: usize, p: usize, l: usize, f
     } else {
         file
     };
+    load_file_into_layer(model, e, p, l, file)
+}
+
+/// [`load_sample_into_layer`] with `file` as it is: the slicer's REX loops
+/// have their slices end to end, where its markers are.
+pub(crate) fn load_file_into_layer(model: &mut Model, e: usize, p: usize, l: usize, file: &Path) -> bool {
+    let locked = |n: Option<&Node>| n.is_some_and(Node::locked);
+    if locked(model.pad_node(e, p)) || locked(model.layer_node(e, p, l)) {
+        return false;
+    }
     let stem = sample_stem(file);
     // Pad name rule (before the new sample counts).
     let valid: Vec<String> = (0..crate::model::LAYERS)
@@ -1484,13 +1490,8 @@ impl Browser {
         if !path || index < 0 {
             return None;
         }
-        let keep = (index as usize + 1).min(parts.len());
-        let mut p = PathBuf::from("/");
-        for c in &parts[..keep] {
-            p.push(c);
-        }
-        let _ = d;
-        Some(p)
+        // Up from the folder itself: on Windows its drive stays.
+        d.ancestors().nth(parts.len().saturating_sub(index as usize + 1)).map(Path::to_path_buf)
     }
 
     fn nav_hit(&self, x: f32) -> Option<usize> {

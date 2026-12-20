@@ -291,7 +291,7 @@ impl VelSplit {
             }
             UiEvent::MenuSelected { anchor, index, .. } if self.menu.is_some() && in_panel(anchor) => {
                 match self.menu.take() {
-                    Some(Menu::Mode) => out.push(msg(id::SET_PAD_LAYER_MODE, &ep, &[(*index).min(4) as f32])),
+                    Some(Menu::Mode) => out.push(msg(id::SET_PAD_LAYER_MODE, &ep, &[(*index).min(5) as f32])),
                     None => {}
                 }
                 true
