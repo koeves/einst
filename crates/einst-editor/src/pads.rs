@@ -228,6 +228,10 @@ impl Pads {
             ch.passive = true;
         }
         let control = root.path_of("PadModePanel");
+        // Graph Rec starts at its middle, as v1's knobs do.
+        if let Some(k) = root.find_mut("PadModePanel").and_then(|c| c.find_mut("InstoSlider")) {
+            k.value = 0.5;
+        }
         let mut pads = Pads {
             matrix,
             template,

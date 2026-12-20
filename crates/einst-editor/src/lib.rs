@@ -172,6 +172,8 @@ pub struct Editor {
     pub closing: bool,
     /// Files being dragged in from outside the window.
     pub(crate) external_drag: Option<Vec<std::path::PathBuf>>,
+    /// The host's sample rate, for audio dragged out of the window.
+    pub session_rate: f32,
     /// Pattern key / engine selector drop highlights.
     pub(crate) drop_hl: dragdrop::DropHighlights,
     /// A drag dwelling over an engine selector or the pads, since when.
@@ -252,6 +254,17 @@ pub struct Editor {
     learn: learn::Learn,
     /// The popup buttons `popups::sync` labels.
     popup_paths: dreist_gui::app::PathCache,
+}
+
+/// An editor window's view beyond the document ([`Editor::view_state`]).
+#[derive(Clone, Debug, Default)]
+pub struct ViewState {
+    pad: [usize; model::ENGINES],
+    layer: [usize; model::ENGINES],
+    editor_tab: usize,
+    utility_tab: usize,
+    source: usize,
+    browser: Option<browser::BrowserView>,
 }
 
 #[derive(Debug)]
@@ -368,6 +381,7 @@ impl Editor {
             part_paths: Default::default(),
             drop_label: String::new(),
             external_drag: None,
+            session_rate: 44100.0,
             drop_hl: Default::default(),
             drag_dwell: None,
             model,
@@ -410,6 +424,7 @@ impl Editor {
         // [re:427435]: shift alone drags knobs ten times finer.
         ed.app.fine_drag = true;
         ed.app.ctrl_click_right = true;
+        ed.app.key_lists = &["BrowserFileList"];
         // `LastEditorScaleFactor` (Preferences › UI scaling), applied when
         // the window opens. The window keeps v1's fixed size.
         ed.app.ui_scale = (ed.modals.options.int("LastEditorScaleFactor", 100).clamp(50, 300) as f32) / 100.0;
@@ -568,6 +583,23 @@ impl Editor {
         true
     }
 
+    /// What this window shows beyond the document (tabs, selections, the
+    /// browser), for the plugin instance's next window.
+    pub fn view_state(&self) -> ViewState {
+        let m = &self.model;
+        ViewState { pad: m.pad, layer: m.layer, editor_tab: m.editor_tab, utility_tab: m.utility_tab, source: m.source, browser: self.browser.as_ref().map(browser::Browser::view_state) }
+    }
+
+    /// Show what [`Editor::view_state`] kept from an earlier window.
+    pub fn restore_view(&mut self, v: &ViewState) {
+        let m = &mut self.model;
+        (m.pad, m.layer, m.editor_tab, m.utility_tab, m.source) = (v.pad, v.layer, v.editor_tab, v.utility_tab, v.source);
+        if let (Some(b), Some(bv)) = (self.browser.as_mut(), &v.browser) {
+            b.restore_view(bv);
+        }
+        self.sync();
+    }
+
     /// Replace the document (project loaded or reset).
     pub fn set_document(&mut self, doc: dreist_formats::Node) {
         self.retro.clear();
@@ -582,6 +614,8 @@ impl Editor {
 #[cfg(feature = "window")]
 pub mod window;
 
+#[cfg(test)]
+mod automation_tests;
 pub mod screens;
 #[cfg(test)]
 mod screens_test;

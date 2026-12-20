@@ -525,6 +525,58 @@ fn scene_launches_leave_the_song_view_alone() {
     assert!(plain == with_scenes, "the song view shows no parts for scene launches");
 }
 
+/// Cmd (Ctrl) + wheel over the song zooms in and out about the pointer,
+/// one zoom button step per notch, and the plain wheel still scrolls; each
+/// frame checked.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn song_cmd_wheel_zooms_about_the_pointer() {
+    for scale in [1.0f32, 1.5] {
+        let Some(mut d) = driver(scale) else { return };
+        let body = open_tab_with(&mut d, "SongBody").expect("song view");
+        // Song off, a blackout panel covers the body.
+        if let Some(power) = d.app().root.path_of("PowerButton").filter(|p| d.s.ed.app.shown(p)) {
+            d.step("song mode on");
+            d.click(&power);
+        }
+        let r = d.app().abs_rect(&body);
+        let x = r.x as f32 + r.w as f32 * 0.6;
+        d.move_to(x, r.y as f32 + r.h as f32 / 2.0);
+        let view = |d: &mut Driver<Hosted>| d.s.ed.song.as_ref().expect("song panel").view();
+        let qn = |(zoom, scroll): (f32, f32)| (x - r.x as f32) / zoom + scroll;
+        let (z0, s0) = view(&mut d);
+        let under = qn((z0, s0));
+        let wheel = |d: &mut Driver<Hosted>, cmd: bool, ctrl: bool, dy: f32| {
+            d.app().mods.cmd = cmd;
+            d.app().mods.ctrl = ctrl;
+            d.wheel(0.0, dy);
+            d.app().mods.cmd = false;
+            d.app().mods.ctrl = false;
+        };
+        d.step("cmd + wheel up zooms in");
+        wheel(&mut d, true, false, 1.0);
+        let v = view(&mut d);
+        assert_eq!(v.0, z0 * 2.0, "one notch = one zoom button step");
+        assert!((qn(v) - under).abs() < 1e-3, "quarter note {under} stays under the pointer, now {}", qn(v));
+        d.step("ctrl + wheel up zooms in again");
+        wheel(&mut d, false, true, 1.0);
+        let v = view(&mut d);
+        assert_eq!(v.0, z0 * 4.0);
+        assert!((qn(v) - under).abs() < 1e-3, "quarter note {under} stays under the pointer, now {}", qn(v));
+        d.step("cmd + wheel down zooms out");
+        wheel(&mut d, true, false, -1.0);
+        let v = view(&mut d);
+        assert_eq!(v.0, z0 * 2.0);
+        assert!((qn(v) - under).abs() < 1e-3, "quarter note {under} stays under the pointer, now {}", qn(v));
+        d.step("the plain wheel scrolls without zooming");
+        wheel(&mut d, false, false, -1.0);
+        let w = view(&mut d);
+        assert_eq!(w.0, v.0, "no zoom without the modifier");
+        assert!(w.1 > v.1, "scrolled right: {} -> {}", v.1, w.1);
+        d.assert_clean();
+    }
+}
+
 /// The song view: parts made by clicks, moved, resized and phased by drags
 /// (each drag step checked), the parts' and the empty space's menus.
 fn song_work(d: &mut Driver<Hosted>) {
@@ -580,4 +632,543 @@ fn song_work(d: &mut Driver<Hosted>) {
     for _ in 0..8 {
         d.cmd_key("z");
     }
+}
+
+/// The browser control `name` on the browser page.
+fn browser_ctrl(d: &mut Driver<Hosted>, name: &str) -> Vec<usize> {
+    let page = d.s.ed.browser.as_ref().expect("browser").page().to_vec();
+    let rel = d.app().ctrl(&page).and_then(|c| c.path_of(name)).unwrap_or_else(|| panic!("{name}"));
+    [page, rel].concat()
+}
+
+/// Clicks a browser footer button unless it is `on` already (Slice and
+/// Preview start on).
+fn set_browser_button(d: &mut Driver<Hosted>, name: &str, on: bool) {
+    let b = browser_ctrl(d, name);
+    if d.app().ctrl(&b).is_some_and(|c| c.on) != on {
+        d.step(format!("turn {name} {}", if on { "on" } else { "off" }));
+        d.click(&b);
+    }
+    assert_eq!(d.app().ctrl(&b).is_some_and(|c| c.on), on, "{name}");
+}
+
+/// Picks the open menu's item ending with `label` (its first enabled item
+/// for an empty `label`), as a click on it would.
+fn pick_menu(d: &mut Driver<Hosted>, label: &str) {
+    let Some(m) = d.app().menu.clone() else { panic!("no menu open for {label:?}") };
+    let i = m.items.iter().position(|s| if label.is_empty() { !s.is_empty() && !s.starts_with('(') && !s.starts_with(dreist_gui::menu::DISABLED) } else { s.ends_with(label) });
+    let i = i.unwrap_or_else(|| panic!("{label:?} in {:?}", m.items));
+    let name = d.app().ctrl(&m.anchor).map(|c| c.overload.clone()).unwrap_or_default();
+    d.step(format!("pick menu item {:?}", m.items[i]));
+    d.app().menu = None;
+    d.s.event(&UiEvent::MenuSelected { anchor: m.anchor, name, index: i });
+    d.frame();
+}
+
+/// Runs the slicer's slide in to its end, as the window host does: at
+/// least 600 ms, and on until the slice view stops moving (a slow machine
+/// draws fewer, longer frames; 15 s at most).
+fn slide_slicer_in(d: &mut Driver<Hosted>) {
+    let t = std::time::Instant::now();
+    let mut last = None;
+    loop {
+        for ev in d.app().animate() {
+            d.s.ed.handle(&ev);
+        }
+        d.frame();
+        // The slice view, which slides with its panel.
+        let now = find(d, "SliceWaveEditor").map(|w| d.app().abs_rect(&w));
+        let settled = now.is_some() && now == last;
+        last = now;
+        if (t.elapsed() >= std::time::Duration::from_millis(600) && settled) || t.elapsed() >= std::time::Duration::from_secs(15) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// [re:7b2e94]: the track menu's Insert ▸ shows the pattern templates as
+/// pictures of their steps, no names, in file order; a pick inserts the
+/// template. Each frame checked.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn insert_menu_shows_pattern_pictures() {
+    let Some(mut d) = driver(1.0) else { return };
+    // The menu is taller than the default window (menus do not scroll yet).
+    d.resize(1400, 1000);
+    let area = by_overload(&d.app().root, "TrackSelectArea", &mut Vec::new()).expect("a track row");
+    let templates = crate::patmenu::pattern_templates(&dreist_formats::paths::skin_dir());
+    assert!(!templates.is_empty());
+    d.step("right click the track name");
+    d.right_click(&area);
+    pick_menu(&mut d, "Insert ▸");
+    let m = d.app().menu.clone().expect("the Insert menu");
+    let shown: Vec<Vec<bool>> = m.items.iter().map(|i| dreist_gui::menu::pattern_steps(i).unwrap_or_else(|| panic!("a picture: {i:?}"))).collect();
+    assert_eq!(shown, templates.iter().map(|(_, b)| b.clone()).collect::<Vec<_>>());
+    let widest = templates.iter().map(|(_, b)| b.len()).max().unwrap_or(0) as f32;
+    assert!(m.w >= widest * 11.0 + 2.0 + 10.0, "the pictures fit: {}", m.w);
+    d.frame();
+    pick_menu(&mut d, "");
+    assert!(d.app().menu.is_none());
+    let t = d.app().ctrl(&area[..area.len() - 1]).and_then(|r| r.attr("track")).and_then(|v| v.parse::<usize>().ok()).expect("the row's track");
+    let ed = &d.s.ed;
+    let e = ed.model.engine;
+    let pat = ed.model.pattern(e, ed.model.current_pattern(e));
+    let bits = &templates[0].1;
+    assert!((0..bits.len().min(pat.steps as usize)).all(|s| pat.tracks[t].steps[s].on == bits[s]), "the first template inserted");
+    d.cmd_key("z");
+    d.assert_clean();
+}
+
+/// Dreist #199: dragging a step down past its row and out of the grid
+/// takes its velocity (and the pan lane) all the way to 0 and back up to
+/// full, each frame checked.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn step_drags_reach_the_whole_range() {
+    use dreist_engine::pattern::lane;
+    let Some(mut d) = driver(1.0) else { return };
+    let grid = d.app().root.path_of("PatternGrid").expect("pattern grid");
+    let lay = d.s.ed.pattern.as_ref().unwrap().layout(&d.s.ed.app, &d.s.ed.model).unwrap();
+    let r = d.app().abs_rect(&grid);
+    let (t, s) = (lay.track(1), lay.first_step + 4);
+    let (x, y) = (r.x as f32 + lay.step_x(s) + 3.0, r.y as f32 + lay.row_y(1) + lay.row_h / 2.0);
+    let e = d.s.ed.model.engine;
+    let cur = d.s.ed.model.current_pattern(e);
+    for (l, name) in [(lane::VELOCITY, "velocity"), (dreist_formats::params::step_lane_index("Pan").expect("the pan lane"), "pan")] {
+        d.s.ed.model.pattern_view[e].drag_lane = l;
+        for (dy, want) in [(250.0f32, 0.0f32), (-250.0, 1.0)] {
+            d.step(format!("drag the {name} of a step {dy} px"));
+            d.drag((x, y), (x, y + dy), 25);
+            let v = d.s.ed.model.pattern(e, cur).tracks[t].steps[s].lanes[l];
+            assert!((v - want).abs() < 1e-4, "{name}: dragging {dy} px gives {v} (want {want})");
+        }
+    }
+    d.assert_clean();
+}
+
+/// Dreist #197: with a long hold the drawn amp envelope peaks under its
+/// attack handle, also after dragging the handle (each frame checked).
+/// With no decay nothing of the envelope rises above the sustain level
+/// right of the handle.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn envelope_attack_meets_its_handle() {
+    let (dir, _) = samples("envelope-attack");
+    // 10 s, so the end marker stays clear of the handle.
+    let f = dir.join("quiet.wav");
+    dreist_engine::write_wav(&f, 44100, &vec![0.0; 441_000], &vec![0.0; 441_000]).unwrap();
+    let Some(mut d) = driver(1.0) else { return };
+    d.step("a layer with a long hold and no decay");
+    let e = d.s.ed.model.engine;
+    d.s.ed
+        .model
+        .layer_mut(e, 0, 0)
+        .set("AudioFileName", f.to_string_lossy())
+        .set("AmpEnvAttack", 0.3)
+        .set("AmpEnvDecay", 0.0)
+        .set("AmpEnvSustain", 0.2)
+        .set("AmpEnvHold", 1.0)
+        .set("AmpEnvRelease", 0.8);
+    d.s.ed.sync();
+    d.app().dirty = true;
+    d.frame();
+    let wp = open_tab_with(&mut d, "LayerWaveDisplay").expect("layer wave display");
+    let r = d.app().abs_rect(&wp);
+    // Zoomed in: the old drawing put the peak 0.4 s late.
+    d.s.ed.inspector.set_view((0.0, 0.1));
+    d.s.ed.sync();
+    d.app().dirty = true;
+    d.frame();
+    let attack_handle = |d: &mut Driver<Hosted>| {
+        let mut hit = Vec::new();
+        for yi in 0..r.h {
+            for xi in 0..r.w {
+                let ed = &d.s.ed;
+                if ed.inspector.wave_tooltip(&ed.app, &ed.model, &wp, xi as f32, yi as f32).is_some_and(|t| t.starts_with("Amp Envelope Attack:")) {
+                    hit.push((xi, yi));
+                }
+            }
+        }
+        assert!(!hit.is_empty(), "an amp attack handle");
+        let (x0, x1) = (hit.iter().map(|h| h.0).min().unwrap(), hit.iter().map(|h| h.0).max().unwrap());
+        let (y0, y1) = (hit.iter().map(|h| h.1).min().unwrap(), hit.iter().map(|h| h.1).max().unwrap());
+        (r.x + x0, r.x + x1, r.y + (y0 + y1) / 2)
+    };
+    let check = |d: &mut Driver<Hosted>, what: &str| {
+        let (_, right, peak_y) = attack_handle(d);
+        let img = d.s.ed.render_frame(1.0).clone();
+        let top = r.y + crate::timeline::WAVE_TOP as i32;
+        // Amp on the upper half: level 0.6 sits 40% down it; the hold
+        // (level 0.2) further right, before the end marker, shows the
+        // background there.
+        let half = (r.y + r.h - top) / 2;
+        let y = top + half * 2 / 5;
+        assert!(peak_y <= top + 6, "{what}: the handle sits at the peak ({peak_y} vs {top})");
+        let bg = img.pixel((right + 100) as u32, y as u32).unwrap();
+        for x in (right + 2)..(right + 12) {
+            let p = img.pixel(x as u32, y as u32).unwrap();
+            let diff = [p.red().abs_diff(bg.red()), p.green().abs_diff(bg.green()), p.blue().abs_diff(bg.blue())].into_iter().max().unwrap();
+            assert!(diff <= 8, "{what}: the envelope still rises {} px right of the attack handle", x - right);
+        }
+    };
+    check(&mut d, "loaded");
+    let (left, right, peak_y) = attack_handle(&mut d);
+    let x = (left + right) as f32 / 2.0;
+    d.step("drag the attack handle right");
+    d.drag((x, peak_y as f32), (x + 4.0, peak_y as f32), 4);
+    check(&mut d, "dragged");
+    d.assert_clean();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Dreist #251: the zoom strip's edge points under the slicer's waveform
+/// show the resize cursor and, dragged anywhere on their discs, zoom in
+/// from either end. Each frame checked.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn slicer_zoom_edges_zoom_in() {
+    let (dir, _) = samples("edge-zoom");
+    let f = dir.join("ten seconds.wav");
+    let left: Vec<f32> = (0..441000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+    dreist_engine::write_wav(&f, 44100, &left, &left).unwrap();
+    let Some(mut d) = driver(1.0) else { return };
+    d.step("open the slicer");
+    assert!(d.s.ed.open_slicer(&f));
+    slide_slicer_in(&mut d);
+    let ov = d.app().root.path_of("SlicerOverlay").expect("slicer");
+    let zs = [ov.clone(), d.app().ctrl(&ov).and_then(|c| by_overload(c, "WaveDisplayZoomSlider", &mut Vec::new())).expect("zoom strip")].concat();
+    let r = d.app().abs_rect(&zs);
+    let (x0, w, cy) = (r.x as f32, r.w as f32, r.y as f32 + r.h as f32 / 2.0);
+    assert_eq!(d.s.ed.slicer.view, (0, 441000));
+    // The discs sit on the edges, half outside the strip: grab them by
+    // their visible halves, a few pixels in.
+    d.step("hover the right edge point");
+    d.move_to(x0 + w - 4.0, cy);
+    assert_eq!(d.app().cursor, dreist_gui::cursor::Cursor::LeftRight, "the disc shows the resize cursor");
+    d.step("drag the right edge point to the middle");
+    d.drag((x0 + w - 4.0, cy), (x0 + w / 2.0, cy), 6);
+    let (a, b) = d.s.ed.slicer.view;
+    assert!(a == 0 && b < 441000 * 6 / 10, "the right edge zooms in: {a}..{b}");
+    d.step("drag the left edge point a quarter in");
+    d.drag((x0 + 4.0, cy), (x0 + w / 4.0, cy), 6);
+    let (a2, b2) = d.s.ed.slicer.view;
+    assert!(a2 > 441000 / 5 && b2 == b, "the left edge zooms in: {a2}..{b2}");
+    d.assert_clean();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Dreist #173: with Slice and Preview on, browser presses open the slicer
+/// and play the file; further presses switch the open slicer to them.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn slicer_follows_browser_presses() {
+    use dreist_gui::app::MouseButton;
+    use dreist_gui::keys::Key;
+    let (dir, files) = samples("slice-press");
+    let Some(mut d) = driver(1.0) else { return };
+    d.step("browse the samples folder");
+    if let Some(b) = d.s.ed.browser.as_mut() {
+        b.browse(dir.clone());
+    }
+    d.s.ed.sync();
+    d.frame();
+    for name in ["HitLoopModeButton", "PreviewButton"] {
+        set_browser_button(&mut d, name, true);
+    }
+    let list = find(&mut d, "BrowserFileList").expect("file list");
+    let r = d.app().abs_rect(&list);
+    for row in [1usize, 3, 0] {
+        d.step(format!("press browser row {row}"));
+        d.click_at(r.x as f32 + 30.0, r.y as f32 + crate::browser::FILE_ROW * (row as f32 + 0.5), MouseButton::Left);
+        d.settle(30);
+        assert!(d.s.ed.slicer.open, "the slicer is open after row {row}");
+        let name = d.s.ed.slicer.file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned());
+        let want = d.s.ed.browser.as_ref().unwrap().entry_paths()[row].file_name().map(|n| n.to_string_lossy().into_owned());
+        assert_eq!(name, want, "the slicer shows row {row}'s file");
+    }
+    let _ = files;
+    // The file step button opens the next file too, Preview off.
+    set_browser_button(&mut d, "PreviewButton", false);
+    let next = browser_ctrl(&mut d, "NextFileButton");
+    d.step("click NextFileButton");
+    d.click(&next);
+    d.settle(30);
+    let want = d.s.ed.browser.as_ref().unwrap().entry_paths()[1].clone();
+    assert_eq!(d.s.ed.slicer.file, Some(want), "the slicer shows the next file");
+    d.step("Escape");
+    d.key(Key::Named("Escape"));
+    d.settle(30);
+    d.assert_clean();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Dreist #244: the browser's Auto load, Slice and Preview act on a REX
+/// loop as on an audio file: Auto load puts it on the pad (as its
+/// ".truncated" composite), Slice opens the slicer on its own slice points
+/// (where the REX library and the factory loop are installed). Each frame
+/// checked. The loop's slices come in locked.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn browser_buttons_act_on_rex_loops() {
+    use dreist_gui::app::MouseButton;
+    let (dir, _) = samples("rex-press");
+    let home = std::env::var("HOME").unwrap_or_default();
+    let factory = std::path::PathBuf::from(home).join(dreist_formats::legacy::LITE_FACTORY).join("Loops/Breaks/130 Whitekit 03 KS.rx2");
+    let real = factory.exists() && dreist_engine::rex::load(&factory).is_some();
+    let rex = dir.join("a loop.rx2");
+    if real {
+        std::fs::copy(&factory, &rex).unwrap();
+    } else {
+        std::fs::write(&rex, b"not decodable here").unwrap();
+    }
+    let Some(mut d) = driver(1.0) else { return };
+    d.step("browse the folder");
+    if let Some(b) = d.s.ed.browser.as_mut() {
+        b.browse(dir.clone());
+    }
+    d.s.ed.sync();
+    d.frame();
+    let row = d.s.ed.browser.as_ref().unwrap().entry_paths().iter().position(|p| *p == rex).expect("the REX row");
+    set_browser_button(&mut d, "HitLoopModeButton", false);
+    let list = find(&mut d, "BrowserFileList").expect("file list");
+    let r = d.app().abs_rect(&list);
+    let press = |d: &mut Driver<Hosted>, row: usize| {
+        d.step(format!("press row {row}"));
+        d.click_at(r.x as f32 + 30.0, r.y as f32 + crate::browser::FILE_ROW * (row as f32 + 0.5), MouseButton::Left);
+        d.settle(10);
+    };
+    set_browser_button(&mut d, "InteractionModeButton", true);
+    press(&mut d, row);
+    let (e, p, l) = (d.s.ed.model.engine, d.s.ed.model.pad[0], d.s.ed.model.layer[0]);
+    let name = d.s.ed.model.layer_node(e, p, l).and_then(|n| n.attr("AudioFileName")).unwrap_or_default().to_string();
+    assert!(name.ends_with("a loop.rx2.truncated"), "Auto load puts the loop on the pad: {name:?}");
+    set_browser_button(&mut d, "InteractionModeButton", false);
+    if real {
+        set_browser_button(&mut d, "HitLoopModeButton", true);
+        press(&mut d, (row + 1) % 2);
+        press(&mut d, row);
+        d.settle(30);
+        assert!(d.s.ed.slicer.open, "Slice opens the slicer on the loop");
+        assert_eq!(d.s.ed.slicer.file.as_deref(), Some(rex.as_path()));
+        assert_eq!(d.s.ed.slicer.slices.len(), 14, "with the loop's own slices");
+        assert!(d.s.ed.slicer.slices.iter().all(|s| s.locked), "locked");
+    }
+    d.assert_clean();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Dreist #247: with Auto load off and Preview on, a press on a file plays
+/// it and a double click loads it into the pad's current layer; with Alt,
+/// into the pad's first free layer. Each frame checked.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn browser_double_click_loads_the_file() {
+    use dreist_gui::app::MouseButton;
+    let (dir, files) = samples("double-click");
+    let Some(mut d) = driver(1.0) else { return };
+    d.step("browse the folder");
+    if let Some(b) = d.s.ed.browser.as_mut() {
+        b.browse(dir.clone());
+        b.set_preview_mode(true);
+    }
+    d.s.ed.sync();
+    d.frame();
+    set_browser_button(&mut d, "HitLoopModeButton", false);
+    let rows = d.s.ed.browser.as_ref().unwrap().entry_paths();
+    let list = find(&mut d, "BrowserFileList").expect("file list");
+    let r = d.app().abs_rect(&list);
+    let at = |row: usize| (r.x as f32 + 30.0, r.y as f32 + crate::browser::FILE_ROW * (row as f32 + 0.5));
+    let (e, p) = (d.s.ed.model.engine, d.s.ed.model.pad[0]);
+    let file = |d: &mut Driver<Hosted>, l: usize| d.s.ed.model.layer_node(e, p, l).and_then(|n| n.attr("AudioFileName")).unwrap_or_default().to_string();
+    let (x, y) = at(1);
+    d.step("press row 1");
+    d.click_at(x, y, MouseButton::Left);
+    d.settle(4);
+    assert_eq!(file(&mut d, 0), "", "a press only previews");
+    d.step("double click row 1");
+    d.click_at(x, y, MouseButton::Left);
+    d.settle(4);
+    assert_eq!(file(&mut d, 0), rows[1].to_string_lossy(), "the double click loads it");
+    let (x, y) = at(2);
+    d.step("Alt double click row 2");
+    d.click_at(x, y, MouseButton::Left);
+    d.app().mods.alt = true;
+    d.click_at(x, y, MouseButton::Left);
+    d.app().mods.alt = false;
+    d.settle(4);
+    assert_eq!(file(&mut d, 0), rows[1].to_string_lossy(), "Alt keeps the current layer");
+    assert_eq!(file(&mut d, 1), rows[2].to_string_lossy(), "and fills the first free one");
+    let _ = files;
+    d.assert_clean();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Dreist #173: an extraction, then another file pressed in the browser
+/// while the slicer is open, then Cancel: the document goes back to how it
+/// was before the slicer opened (each frame checked).
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn slicer_cancel_after_switching_files_undoes_extractions() {
+    use dreist_gui::app::MouseButton;
+    let (dir, _files) = samples("slice-cancel");
+    let Some(mut d) = driver(1.0) else { return };
+    if let Some(b) = d.s.ed.browser.as_mut() {
+        b.browse(dir.clone());
+    }
+    d.s.ed.sync();
+    d.frame();
+    set_browser_button(&mut d, "HitLoopModeButton", true);
+    let before = d.s.ed.model.doc.clone();
+    let list = find(&mut d, "BrowserFileList").expect("file list");
+    let r = d.app().abs_rect(&list);
+    // Real-time panel slides, each frame checked.
+    let slide = |d: &mut Driver<Hosted>| {
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_millis(600) {
+            for ev in d.app().animate() {
+                d.s.ed.handle(&ev);
+            }
+            d.frame();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    let press = |d: &mut Driver<Hosted>, row: usize| {
+        d.step(format!("press browser row {row}"));
+        d.click_at(r.x as f32 + 30.0, r.y as f32 + crate::browser::FILE_ROW * (row as f32 + 0.5), MouseButton::Left);
+        slide(d);
+        assert!(d.s.ed.slicer.open, "the slicer is open after row {row}");
+    };
+    let button = |d: &mut Driver<Hosted>, name: &str| {
+        let ov = d.app().root.path_of("SlicerOverlay").expect("slicer");
+        let rel = d.app().ctrl(&ov).and_then(|c| c.path_of(name)).unwrap_or_else(|| panic!("{name}"));
+        d.step(format!("click {name}"));
+        d.click(&[ov, rel].concat());
+        slide(d);
+    };
+    press(&mut d, 1);
+    button(&mut d, "BothButton");
+    assert!(d.s.ed.model.doc != before, "the extraction changed the document");
+    press(&mut d, 3);
+    button(&mut d, "CancelButton");
+    assert!(!d.s.ed.slicer.open, "Cancel closes the slicer");
+    assert!(d.s.ed.model.doc == before, "Cancel undoes the extraction made before the switch");
+    d.assert_clean();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Dreist #166 / #170: a plugin window closed and opened again shows the
+/// same browser folder, toggles and tab; the pad menu's "Open parent folder
+/// in browser" shows the sample's folder.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn browser_view_survives_a_new_window() {
+    use dreist_gui::app::MouseButton;
+    let (dir, files) = samples("reopen");
+    let Some(mut d) = driver(1.0) else { return };
+    let pad = {
+        let app = d.app();
+        app.root.path_of("EditorPads").map(|m| [m, vec![0]].concat()).expect("pads")
+    };
+    let (x, y) = d.centre(&pad);
+    d.step("drop a sample on pad 1");
+    d.drop_files(x, y, vec![files[1].clone()]);
+    d.step("pad menu");
+    d.right_click(&pad);
+    pick_menu(&mut d, "Open parent folder in browser ▸");
+    pick_menu(&mut d, "");
+    assert_eq!(d.s.ed.browser.as_ref().unwrap().dir.as_deref(), Some(dir.as_path()), "the pad's folder");
+    assert_eq!(d.s.ed.model.utility_tab, 0, "the Browser tab");
+    for name in ["PreviewButton", "HitLoopModeButton"] {
+        set_browser_button(&mut d, name, false);
+    }
+    let list = find(&mut d, "BrowserFileList").expect("file list");
+    let r = d.app().abs_rect(&list);
+    d.step("click browser row 2");
+    d.click_at(r.x as f32 + 30.0, r.y as f32 + crate::browser::FILE_ROW * 2.5, MouseButton::Left);
+    let view = d.s.ed.view_state();
+    d.assert_clean();
+    // The next window of the same instance, the options changed meanwhile.
+    for name in ["PreviewButton", "HitLoopModeButton"] {
+        set_browser_button(&mut d, name, true);
+    }
+    let Some(mut e) = driver(1.0) else { return };
+    e.step("restore the last window's view");
+    e.s.ed.restore_view(&view);
+    e.frame();
+    {
+        let b = e.s.ed.browser.as_ref().unwrap();
+        assert_eq!(b.dir.as_deref(), Some(dir.as_path()), "the folder");
+        assert!(!b.preview_mode && !b.slice_mode, "the toggles");
+        assert_eq!(b.selection(), vec![2], "the selected row");
+    }
+    for name in ["PreviewButton", "HitLoopModeButton"] {
+        let b = browser_ctrl(&mut e, name);
+        let on = e.app().ctrl(&b).is_some_and(|c| c.on);
+        assert!(!on, "{name} shows off");
+    }
+    let list = find(&mut e, "BrowserFileList").expect("file list");
+    let r = e.app().abs_rect(&list);
+    e.step("click browser row 0 in the new window");
+    e.click_at(r.x as f32 + 30.0, r.y as f32 + crate::browser::FILE_ROW * 0.5, MouseButton::Left);
+    e.assert_clean();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Dreist #246: after a press in the file list the arrow keys step through
+/// it, the list following the selected row, Return opens a folder and
+/// Backspace leaves it. A press elsewhere gives the keys back.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn browser_keys_walk_the_file_list() {
+    use dreist_gui::app::MouseButton;
+    use dreist_gui::keys::Key;
+    let (dir, files) = samples("list-keys");
+    let sub = dir.join("a folder");
+    std::fs::create_dir_all(&sub).unwrap();
+    for i in 0..60 {
+        std::fs::copy(&files[0], sub.join(format!("file {i:02}.wav"))).unwrap();
+    }
+    let Some(mut d) = driver(1.0) else { return };
+    d.step("browse the folder");
+    d.s.ed.browser.as_mut().unwrap().browse(sub.clone());
+    d.s.ed.sync();
+    d.frame();
+    let list = find(&mut d, "BrowserFileList").expect("file list");
+    let r = d.app().abs_rect(&list);
+    let visible = (r.h as f32 / crate::browser::FILE_ROW) as usize;
+    let rows = |d: &Driver<Hosted>| d.s.ed.browser.as_ref().unwrap().selected_rows();
+    d.step("Down from nothing selected");
+    d.key(Key::Named("Down"));
+    assert_eq!(rows(&d).0, Some(0), "the first file");
+    d.step("press the first row");
+    d.click_at(r.x as f32 + 30.0, r.y as f32 + 8.0, MouseButton::Left);
+    for _ in 0..40 {
+        d.key(Key::Named("Down"));
+    }
+    let (sel, top) = rows(&d);
+    assert_eq!(sel, Some(40));
+    assert!((top..top + visible).contains(&40), "row 40 shows: {visible} rows from {top}");
+    for _ in 0..40 {
+        d.key(Key::Named("Up"));
+    }
+    assert_eq!(rows(&d), (Some(0), 0), "back at the top");
+    let before = d.s.ed.model.doc.clone();
+    d.step("Backspace");
+    d.key(Key::Named("Backspace"));
+    let shown = |d: &Driver<Hosted>| d.s.ed.browser.as_ref().unwrap().entry_paths();
+    let row = shown(&d).iter().position(|p| *p == sub).expect("the folder's parent");
+    assert!(d.s.ed.model.doc == before, "nothing is deleted");
+    d.step("Return on the folder");
+    while rows(&d).0.is_none_or(|i| i < row) {
+        d.key(Key::Named("Down"));
+    }
+    while rows(&d).0.is_some_and(|i| i > row) {
+        d.key(Key::Named("Up"));
+    }
+    d.key(Key::Named("Enter"));
+    assert!(shown(&d).contains(&sub.join("file 00.wav")), "inside the folder again");
+    assert!(d.app().list_keys());
+    d.assert_clean();
+    let _ = std::fs::remove_dir_all(&dir);
 }

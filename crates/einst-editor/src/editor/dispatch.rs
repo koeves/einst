@@ -231,32 +231,6 @@ impl Editor {
                 self.convertor.show(p);
                 changed = true;
             }
-            // Pattern › Export as audio ([re:6f2709]):
-            // stop playback, render the selected engine's pattern with the
-            // export options to "<pattern name>.wav", then show the file.
-            if std::mem::take(&mut self.patmenu.export) {
-                let e = self.model.engine;
-                let p = self.model.current_pattern(e);
-                let name = self.model.pattern_name(e, p);
-                let name = if name.trim().is_empty() { format!("Pattern {}", p + 1) } else { name };
-                let safe: String = name.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).collect();
-                if let Some(dir) = options::settings_dir().map(|d| d.join("Exports")) {
-                    let _ = std::fs::create_dir_all(&dir);
-                    let mut options = modal::export_options(&self.modals.options, e);
-                    options.source = dreist_engine::export::Source::Engine(e);
-                    options.files = dreist_engine::export::Files::Mixdown;
-                    self.outbox.push(Command::Play(false));
-                    self.outbox.push(Command::ExportAudio {
-                        doc: Box::new(self.model.doc.clone()),
-                        samples: self.model.samples.clone(),
-                        path: dir.join(format!("{}.wav", safe.trim())),
-                        options,
-                        reveal: true,
-                        status: None,
-                    });
-                }
-                changed = true;
-            }
             changed |= self.pads.handle(&mut self.app, &mut self.model, ev, &mut self.outbox);
             changed |= self.pads.handle_controls(&mut self.app, &mut self.model, ev, &mut self.outbox);
             changed |= self.sampler.handle(&mut self.app, &mut self.model, ev, &mut self.outbox);

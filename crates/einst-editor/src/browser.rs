@@ -12,6 +12,7 @@
 //! kits replace the selected engine's pads and audio files the selected
 //! layer's sample, as document edits followed by `Command::Rebuild`.
 
+use dreist_engine::rex::is_sample;
 use std::path::{Path, PathBuf};
 
 use dreist_formats::Node;
@@ -27,7 +28,7 @@ use crate::{EditorError, err};
 
 pub const CATEGORIES: [&str; 6] = ["Content", "Places", "Drives", "Favourites", "Searches", "Shortlists"];
 pub(crate) const SOURCE_ROW: f32 = 20.0;
-const FILE_ROW: f32 = 25.0;
+pub(crate) const FILE_ROW: f32 = 25.0;
 /// The name text's left edge in a row, and the sideways scroll step (px).
 const NAME_X: f32 = 26.0;
 const FILE_HSTEP: f32 = 20.0;
@@ -275,10 +276,26 @@ const HISTORY_KEPT: usize = 100;
 /// a busy test machine still decodes within the press.
 const PREVIEW_WAIT: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 250 } else { 8 });
 
+/// The browser's place and toggles ([`Browser::view_state`]): a plugin
+/// window closed and opened again shows the same folder.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BrowserView {
+    dir: Option<PathBuf>,
+    history: Vec<PathBuf>,
+    future: Vec<PathBuf>,
+    selected: Option<usize>,
+    scroll: usize,
+    auto_load: bool,
+    slice_mode: bool,
+    preview_mode: bool,
+    preview_volume: f32,
+    preview_output: usize,
+}
+
 pub struct Browser {
     page: Vec<usize>,
     sources: Vec<Source>,
-    dir: Option<PathBuf>,
+    pub(crate) dir: Option<PathBuf>,
     entries: Vec<Entry>,
     selected: Option<usize>,
     /// [re:b86812]: the Preview play button pressed on this file, and when
@@ -309,7 +326,7 @@ pub struct Browser {
     future: Vec<PathBuf>,
     pub(crate) auto_load: bool,
     /// `SliceModeButton`: audio files open the slicer instead of loading.
-    slice_mode: bool,
+    pub(crate) slice_mode: bool,
     /// Audio file the slicer should open (taken by the editor).
     pub slice_request: Option<PathBuf>,
     /// An engine / pad / pattern / bank / MIDI file to load where the
@@ -318,7 +335,7 @@ pub struct Browser {
     /// The file press held alt.
     alt_click: bool,
     /// `PreviewButton`: audio files preview when clicked.
-    preview_mode: bool,
+    pub(crate) preview_mode: bool,
     preview_volume: f32,
     /// The listing is search results for these terms.
     search: Option<String>,
@@ -926,6 +943,14 @@ fn sources_with(favourites: &[PathBuf], searches: &[String], shortlists: &[(Stri
     v
 }
 
+/// Search results as the file list shows them: folders and the files the
+/// folder listing shows, so a match of another type (a `.gsa`) is left out.
+fn search_results(locs: &[(PathBuf, bool)], opts: &[crate::search::SearchOption], match_all: bool) -> Vec<Entry> {
+    let mut v: Vec<Entry> = crate::search::scan(locs, opts, match_all).into_iter().filter(|(p, dir)| *dir || p.extension().is_some_and(listed)).map(|(p, dir)| Entry::scanned(p, dir)).collect();
+    v.sort_by(|a, b| b.dir.cmp(&a.dir).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    v
+}
+
 fn list(dir: &Path) -> Vec<Entry> {
     let mut v: Vec<Entry> = std::fs::read_dir(dir)
         .map(|rd| {
@@ -1266,6 +1291,34 @@ impl Browser {
             b.go(d, false);
         }
         Ok(b)
+    }
+
+    /// What the browser shows, for the next window of this plugin instance.
+    pub fn view_state(&self) -> BrowserView {
+        BrowserView {
+            dir: self.dir.clone(),
+            history: self.history.clone(),
+            future: self.future.clone(),
+            selected: self.selected,
+            scroll: self.scroll,
+            auto_load: self.auto_load,
+            slice_mode: self.slice_mode,
+            preview_mode: self.preview_mode,
+            preview_volume: self.preview_volume,
+            preview_output: self.preview_output,
+        }
+    }
+
+    /// Show what [`Browser::view_state`] kept.
+    pub fn restore_view(&mut self, v: &BrowserView) {
+        (self.auto_load, self.slice_mode, self.preview_mode) = (v.auto_load, v.slice_mode, v.preview_mode);
+        (self.preview_volume, self.preview_output) = (v.preview_volume, v.preview_output);
+        if let Some(d) = &v.dir {
+            self.go(d.clone(), false);
+        }
+        (self.history, self.future) = (v.history.clone(), v.future.clone());
+        self.selected = v.selected.filter(|&i| i < self.entries.len());
+        self.scroll = v.scroll.min(self.entries.len().saturating_sub(1));
     }
 
     /// Pads track browser: show `dir` unless it is already shown.
@@ -1944,9 +1997,7 @@ impl Browser {
         if self.pane.favourites {
             locs.extend(self.favourites.iter().filter(|f| f.is_dir()).map(|f| (f.clone(), deep)));
         }
-        let mut v: Vec<Entry> = crate::search::scan(&locs, opts, match_all).into_iter().map(|(p, dir)| Entry::scanned(p, dir)).collect();
-        v.sort_by(|a, b| b.dir.cmp(&a.dir).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-        v
+        search_results(&locs, opts, match_all)
     }
 
     /// Advanced search pane "Search".
@@ -1988,11 +2039,17 @@ impl Browser {
         (selected && !en.dir && !self.preview_mode && crate::search::is_audio(&ext)).then_some(name_w - PREVIEW_ICON - 2.0)
     }
 
-    /// Whether a press on this entry previews it (Preview on, Auto load
-    /// off, not a file the slicer takes; [re:aeb0c0]).
-    fn previews_on_press(&self, en: &Entry) -> bool {
-        let ext = en.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        !en.dir && self.preview_mode && !self.auto_load && dreist_engine::audio::is_supported(&ext) && !(self.slice_mode && en.path.parent().is_none_or(slicing_allowed))
+    /// Whether the slicer takes this entry (Slice on, a sample in a folder
+    /// that allows slicing).
+    fn slices(&self, en: &Entry) -> bool {
+        !en.dir && self.slice_mode && is_sample(&en.path) && en.path.parent().is_none_or(slicing_allowed)
+    }
+
+    /// Whether a press on this file acts on it: it loads (Auto load, or
+    /// Slice where the slicer takes it) or previews (Preview, a sample;
+    /// [re:aeb0c0]).
+    fn acts_on_press(&self, en: &Entry) -> bool {
+        !en.dir && (self.auto_load || self.slices(en) || self.preview_mode && is_sample(&en.path))
     }
 
     #[cfg(test)]
@@ -2039,6 +2096,12 @@ impl Browser {
     #[cfg(test)]
     pub fn entry_paths(&self) -> Vec<PathBuf> {
         self.entries.iter().map(|e| e.path.clone()).collect()
+    }
+
+    /// The selected row and the first one shown.
+    #[cfg(test)]
+    pub fn selected_rows(&self) -> (Option<usize>, usize) {
+        (self.selected, self.scroll)
     }
 
     /// Selected rows ([re:e4d468]).
@@ -2102,11 +2165,13 @@ impl Browser {
 
     fn open(&mut self, i: usize, model: &mut Model, out: &mut Vec<Command>) -> bool {
         let Some(en) = self.entries.get(i).cloned() else { return false };
-        self.open_entry(en, model, out)
+        self.open_entry(en, false, model, out)
     }
 
-    /// Open a file or folder of either list (see [`Browser::open`]).
-    fn open_entry(&mut self, en: Entry, model: &mut Model, out: &mut Vec<Command>) -> bool {
+    /// Open a file or folder of either list (see [`Browser::open`]);
+    /// `chosen` (a second click on the file) loads a sample into the pad
+    /// even where a press only previews it.
+    fn open_entry(&mut self, en: Entry, chosen: bool, model: &mut Model, out: &mut Vec<Command>) -> bool {
         if en.dir {
             self.go(en.path, true);
             return true;
@@ -2142,9 +2207,16 @@ impl Browser {
                     out.push(model.rebuild_command());
                 }
             }
-            e if dreist_engine::audio::is_supported(e) && self.slice_mode && en.path.parent().is_none_or(slicing_allowed) => self.slice_request = Some(en.path),
-            e if crate::search::is_audio(e) && self.preview_mode && !self.auto_load => self.preview(&en.path, out),
-            e if crate::search::is_audio(e) => {
+            // Slice opens the slicer on the file, Preview also plays it;
+            // Auto load loads it, then Preview plays it.
+            _ if self.slices(&en) => {
+                if self.preview_mode {
+                    self.preview(&en.path, out);
+                }
+                self.slice_request = Some(en.path);
+            }
+            _ if is_sample(&en.path) && self.preview_mode && !self.auto_load && !chosen => self.preview(&en.path, out),
+            _ if is_sample(&en.path) => {
                 // v1: with alt, the pad's first layer without a sample.
                 let (ed, p) = (model.engine, model.pad[model.engine]);
                 match self.alt_click.then(|| (0..crate::model::LAYERS).find(|&l| !model.layer(ed, p, l).valid)) {
@@ -2155,6 +2227,9 @@ impl Browser {
                     None => load_sample_into_doc(model, &en.path),
                 }
                 out.push(model.rebuild_command());
+                if self.preview_mode {
+                    self.preview(&en.path, out);
+                }
             }
             // v1 loads every supported part on a click ([re:4f89be]): engines,
             // pads, patterns, banks and MIDI patterns where the selection is.
@@ -2296,7 +2371,9 @@ impl Browser {
             UiEvent::Mouse { path, overload, kind: MouseKind::Up, x, y } if overload == "BrowserFileList" => {
                 let inside = app.ctrl(path).is_some_and(|c| *x >= 0.0 && *y >= 0.0 && *x < c.rect.w as f32 && *y < c.rect.h as f32);
                 if let Some(i) = self.pending_open.take().filter(|_| inside) {
-                    return self.open(i, model, out);
+                    // A second click on a file chooses it.
+                    let Some(en) = self.entries.get(i).cloned() else { return false };
+                    return self.open_entry(en, true, model, out);
                 }
                 if let Some(i) = self.collapse.take() {
                     self.multi.clear();
@@ -2361,7 +2438,7 @@ impl Browser {
                 // press turned into a drag.
                 if again || self.entries[i].dir {
                     self.pending_open = Some(i);
-                } else if (self.auto_load || self.previews_on_press(&self.entries[i])) && !is_preset(&self.entries[i].path) {
+                } else if self.acts_on_press(&self.entries[i]) && !is_preset(&self.entries[i].path) {
                     // v1 ([re:8eb19f] / [re:c33e1a]): presets load on a double
                     // click only.
                     // Selecting a file loads (Auto load) or previews it
@@ -2463,8 +2540,8 @@ impl Browser {
                 let again = self.short_sel == [i];
                 self.short_sel = vec![i];
                 self.short_anchor = Some(i);
-                if again || list[i].dir || self.auto_load || self.previews_on_press(&list[i]) {
-                    return self.open_entry(list[i].clone(), model, out);
+                if again || list[i].dir || self.acts_on_press(&list[i]) {
+                    return self.open_entry(list[i].clone(), again, model, out);
                 }
                 true
             }
@@ -2617,10 +2694,14 @@ impl Browser {
                 "NextFileButton" | "PrevFileButton" => {
                     let n = self.entries.len();
                     if n > 0 {
-                        let cur = self.selected.unwrap_or(0);
-                        let i = if name == "NextFileButton" { (cur + 1).min(n - 1) } else { cur.saturating_sub(1) };
+                        let i = match self.selected {
+                            None => 0,
+                            Some(cur) if name == "NextFileButton" => (cur + 1).min(n - 1),
+                            Some(cur) => cur.saturating_sub(1),
+                        };
                         self.selected = Some(i);
-                        if (self.auto_load || self.preview_mode) && !self.entries[i].dir {
+                        self.show_row(app, i);
+                        if self.acts_on_press(&self.entries[i]) {
                             self.open(i, model, out);
                         }
                     }
@@ -3049,6 +3130,16 @@ impl Browser {
         let max = self.entries.len().saturating_sub(1);
         self.scroll = (self.scroll as i32 + rows).clamp(0, max as i32) as usize;
     }
+
+    /// Scroll the file list as far as row `i` needs to show whole.
+    fn show_row(&mut self, app: &App, i: usize) {
+        fn height(c: &Ctrl) -> Option<i32> {
+            if c.overload == "BrowserFileList" { Some(c.rect.h) } else { c.children.iter().find_map(height) }
+        }
+        let h = app.ctrl(&self.page).and_then(height).unwrap_or(0);
+        let rows = ((h as f32 / FILE_ROW) as usize).max(1);
+        self.scroll = self.scroll.clamp((i + 1).saturating_sub(rows), i);
+    }
 }
 
 /// A preset (project) file: v1 loads these on a double click only.
@@ -3059,6 +3150,20 @@ fn is_preset(p: &Path) -> bool {
 #[cfg(test)]
 mod search_tests {
     use super::*;
+
+    #[test]
+    fn search_lists_only_what_the_file_list_opens() {
+        let d = std::env::temp_dir().join(format!("einst-search-types-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("Omid folder")).unwrap();
+        for f in ["02 Omid.wav", "02 Omid.gsa", "Omid notes.txt", "Omid.geist"] {
+            std::fs::write(d.join(f), b"").unwrap();
+        }
+        let v = search_results(&[(d.clone(), false)], &[crate::search::SearchOption::name_contains("omid")], false);
+        let names: Vec<String> = v.iter().map(|e| e.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(names, ["Omid folder", "02 Omid.wav", "Omid.geist"]);
+    }
 
     #[test]
     fn compressed_audio_is_listed_as_audio() {

@@ -303,7 +303,8 @@ impl Editor {
     /// `UiEvent::Dropped`.
     /// A drag left the window ([re:be4a8a] →
     /// [re:be7228]): a pattern key becomes
-    /// `<temp>/<pattern name>.mid` ([`file_name`]; [re:c995b5]), browser
+    /// `<temp>/<pattern name>.mid` ([`file_name`]; [re:c995b5]), or with
+    /// Alt held the pattern's audio as `<temp>/<pattern name>.wav`, browser
     /// files go
     /// as they are ([re:92d0d8] 0x4210); pads
     /// export nothing.
@@ -311,20 +312,54 @@ impl Editor {
         let UiEvent::DragOut { from } = ev else { return false };
         let files = match self.drag_source(from) {
             Some(Source::Pattern(n)) => {
-                let e = self.model.engine;
-                let name = self.model.pattern_name(e, n);
-                let name = if name.is_empty() { format!("Pattern {}", n + 1) } else { name };
-                let path = std::env::temp_dir().join(format!("{}.mid", file_name(&name)));
-                if !self.save_pattern_midi_of(&path, n) {
-                    return false;
+                let (name, doc, options) = self.pattern_export(self.model.engine, n);
+                let temp = |ext: &str| std::env::temp_dir().join(format!("{name}.{ext}"));
+                if self.app.mods.alt {
+                    let path = temp("wav");
+                    if !self.render_for_drag(&doc, &options, &path) {
+                        return false;
+                    }
+                    vec![path]
+                } else {
+                    let path = temp("mid");
+                    if !self.save_pattern_midi_of(&path, n) {
+                        return false;
+                    }
+                    vec![path]
                 }
-                vec![path]
             }
             Some(Source::Files(f)) => f,
             _ => return false,
         };
         self.app.drag_out = Some(files);
         true
+    }
+
+    /// Pattern `p` of engine `e` as audio: its file name without extension,
+    /// the document with it selected, and the export options.
+    pub(crate) fn pattern_export(&self, e: usize, p: usize) -> (String, dreist_formats::Node, dreist_engine::export::Options) {
+        let name = self.model.pattern_name(e, p);
+        let name = if name.trim().is_empty() { format!("Pattern {}", p + 1) } else { name.trim().to_string() };
+        let mut doc = self.model.doc.clone();
+        crate::pattern::set_current_pattern(&mut doc, e, p);
+        // Also with the engine's patterns switched off.
+        let engine = doc.children.iter_mut().find(|c| c.class == "Engine" && c.name.as_deref() == Some(&format!("Engine{e}")));
+        if let Some(st) = engine.and_then(|g| g.children.iter_mut().find(|c| c.class == "EngineState")) {
+            st.set("PatternPower", "true");
+        }
+        let mut options = crate::modal::export_options(&self.modals.options, e);
+        options.source = dreist_engine::export::Source::Engine(e);
+        options.files = dreist_engine::export::Files::Mixdown;
+        (file_name(&name), doc, options)
+    }
+
+    /// Render to `path` while the drag waits for the file; a render taking
+    /// longer than [`DRAG_RENDER_LIMIT`] gives up, and the drag stays inside.
+    fn render_for_drag(&self, doc: &dreist_formats::Node, options: &dreist_engine::export::Options, path: &Path) -> bool {
+        let samples = self.model.samples.clone().unwrap_or_else(|| ".".into());
+        let start = std::time::Instant::now();
+        let rendered = dreist_engine::export::render_export(doc, &samples, self.session_rate as u32, options, &mut |_| start.elapsed() < DRAG_RENDER_LIMIT);
+        rendered.and_then(|r| r.finish(path, None)).is_ok()
     }
 
     pub(crate) fn dropped(&mut self, ev: &UiEvent) -> bool {
@@ -389,7 +424,7 @@ impl Editor {
                 }
                 self.rebuild();
                 self.outbox.push(msg(id::SELECT_PATTERN, &[e as i32, -1, -1, q as i32], &[0.0]));
-                crate::pattern::set_current_pattern(&mut self.model, e, q);
+                crate::pattern::set_current_pattern(&mut self.model.doc, e, q);
                 true
             }
             // [re:9580b2] / [re:8fe850]: a take or slice onto a pad: layer 0,
@@ -528,6 +563,8 @@ impl Editor {
 /// A pattern name as a dragged file's name: '/', '\\' and ':' become '_'
 /// ([re:c995b5]), and so do the other characters Windows refuses in a file
 /// name (`* ? " < > |` and control characters).
+const DRAG_RENDER_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn file_name(name: &str) -> String {
     name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c }).collect()
 }
