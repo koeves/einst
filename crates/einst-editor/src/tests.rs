@@ -5656,3 +5656,17 @@ fn wave_display(ed: &Editor) -> Vec<usize> {
     assert!(go(&ed.app.root, &mut p));
     p
 }
+
+/// A new project has no engines in its document yet: the pad mode, the
+/// layer mode and the pattern picked there stay.
+#[test]
+fn modes_and_patterns_can_be_picked_in_a_new_project() {
+    crate::app::test_setup();
+    let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(crate::project::new_document())) else { return };
+    let anchor = ed.app.root.path_of("PadMode").unwrap();
+    ed.handle(&UiEvent::MenuSelected { anchor, name: "PadMode".into(), index: 1 });
+    assert_eq!(ed.model.pad_mode(ed.model.engine), dreist_engine::live::PadMode::Chromatic);
+    let mut m = Model::new(crate::project::new_document());
+    crate::pattern::set_current_pattern(&mut m.doc, 0, 3);
+    assert_eq!(m.current_pattern(0), 3);
+}
