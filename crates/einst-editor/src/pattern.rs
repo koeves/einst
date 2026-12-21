@@ -288,7 +288,7 @@ pub fn copy_to_next(model: &mut Model, e: usize) -> Option<usize> {
     let mut node = model.pattern_node(e, cur).cloned().unwrap_or_else(|| dreist_formats::Node::new("StepPattern", Some(&format!("StepPattern{cur}"))));
     node.name = Some(format!("StepPattern{to}"));
     let name = format!("{} (Copy)", model.pattern_name(e, cur));
-    let eng = model.doc.children.iter_mut().find(|c| c.class == "Engine" && c.name.as_deref() == Some(&format!("Engine{e}")))?;
+    let eng = model.engine_mut(e);
     eng.children.retain(|c| !(c.class == "StepPattern" && c.name.as_deref() == Some(&format!("StepPattern{to}"))));
     eng.children.push(node);
     model.set_pattern_name(e, to, &name);
@@ -3255,15 +3255,13 @@ pub fn shaded(resolution: usize, st: usize) -> bool {
 }
 
 pub(crate) fn set_current_pattern(doc: &mut dreist_formats::Node, e: usize, p: usize) {
-    let eng = doc.children.iter_mut().find(|c| c.class == "Engine" && c.name.as_deref() == Some(&format!("Engine{e}")));
-    if let Some(eng) = eng {
-        if let Some(st) = eng.children.iter_mut().find(|c| c.class == "EngineState") {
-            st.set("CurrentPattern", p);
-        } else {
-            let mut st = dreist_formats::Node::new("EngineState", Some("EngineState"));
-            st.set("CurrentPattern", p);
-            eng.children.push(st);
-        }
+    let eng = doc.child_mut_or_insert("Engine", &format!("Engine{e}"));
+    if let Some(st) = eng.children.iter_mut().find(|c| c.class == "EngineState") {
+        st.set("CurrentPattern", p);
+    } else {
+        let mut st = dreist_formats::Node::new("EngineState", Some("EngineState"));
+        st.set("CurrentPattern", p);
+        eng.children.push(st);
     }
 }
 

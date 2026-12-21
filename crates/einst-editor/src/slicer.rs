@@ -1170,7 +1170,7 @@ fn clear_layer(model: &mut Model, e: usize, p: usize, l: usize) {
 /// Load `file` with region (start, end) of (frames at sr) into (e, p, l)
 /// and reset its envelopes ([re:3f7861], AmpEnvAttack 0.1).
 fn load_region(model: &mut Model, e: usize, p: usize, l: usize, file: &Path, (s0, s1, frames, sr): (u32, u32, u32, f32), name: &str) -> bool {
-    if !crate::browser::load_sample_into_layer(model, e, p, l, file) {
+    if !crate::browser::load_file_into_layer(model, e, p, l, file) {
         return false;
     }
     let layer = model.layer_mut(e, p, l);
@@ -1200,6 +1200,17 @@ fn save_flag(key: &str, on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A slice's markers are places in the loop the slicer shows, so the
+    /// pads load that one and not the in-time version.
+    #[test]
+    fn rex_slices_load_the_loop_they_were_cut_from() {
+        crate::app::test_setup();
+        let mut m = Model::new(crate::project::new_document());
+        let file = Path::new("/loops/a.rx2");
+        assert!(load_region(&mut m, 0, 3, 0, file, (100, 200, 1000, 44100.0), "a 1"));
+        assert_eq!(m.layer_node(0, 3, 0).and_then(|n| n.attr("AudioFileName")), file.to_str());
+    }
 
     #[test]
     fn reslice_modes_keep_locked() {
