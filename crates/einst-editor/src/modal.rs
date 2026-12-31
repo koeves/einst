@@ -31,6 +31,7 @@
 //! RemMod `RemoveModBehavour`, UIScaling `LastEditorScaleFactor`, UIStyle.
 
 use dreist_gui::app::{App, MouseKind, UiEvent};
+use dreist_gui::ctrl::Anchor;
 use dreist_gui::paint::{Painter, RectF};
 use dreist_gui::render::Renderer;
 use dreist_gui::{Colour, Ctrl, Rect, Skin};
@@ -270,6 +271,8 @@ pub(crate) fn overlay_titled(skin: &mut Skin, root: &mut Ctrl, rel: &str, name: 
     }
     let (pw, ph) = (panel.rect.w.min(w), panel.rect.h.min(h));
     panel.set_rect(Rect::new((w - pw) / 2, (h - ph) / 2, pw, ph));
+    // The dialog stays centred in the window, at its own size.
+    panel.anchors = [(Anchor::Center, 0.0); 4];
     let mut o = Ctrl {
         class: "CtrlPanel".into(),
         name: name.into(),
@@ -279,6 +282,8 @@ pub(crate) fn overlay_titled(skin: &mut Skin, root: &mut Ctrl, rel: &str, name: 
         zorder: 1001,
         visible: false,
         enabled: true,
+        // The shade covers the whole window at any size.
+        anchors: dreist_gui::ctrl::anchors_fill(),
         ..Ctrl::default()
     };
     o.children.push(panel);
