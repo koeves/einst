@@ -176,56 +176,6 @@ pub fn scan(locations: &[(PathBuf, bool)], opts: &[SearchOption], match_all: boo
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn name_and_type_matching() {
-        crate::app::test_setup();
-        let p = Path::new("/x/Kick Hard.WAV");
-        let o = |k: usize, s: &str, t: &str| SearchOption { kind: k, sub: s.into(), term: t.into() };
-        assert!(o(0, "Contains", "hard").matches(p, false));
-        assert!(o(0, "Starts with", "KICK").matches(p, false));
-        assert!(o(0, "Ends with", ".wav").matches(p, false));
-        assert!(!o(0, "Is", "kick hard.wav").matches(p, false));
-        assert!(o(0, "Is not", "kick hard.wav").matches(p, false));
-        assert!(o(0, "Does not contain", "snare").matches(p, false));
-        assert!(o(3, "Audio", "").matches(p, false));
-        assert!(!o(3, "Folder", "").matches(p, false));
-        assert!(o(3, "Folder", "").matches(Path::new("/x/Kicks"), true));
-        assert!(o(3, "MIDI / Patterns", "").matches(Path::new("/x/a.mid"), false));
-        assert!(matches(&[o(0, "Contains", "kick"), o(0, "Contains", "snare")], p, false, false));
-        assert!(!matches(&[o(0, "Contains", "kick"), o(0, "Contains", "snare")], p, false, true));
-        assert!(!matches(&[], p, false, false));
-        assert_eq!(validate(1, "0"), Err(("The value entered must be greater than zero", "1.0")));
-        assert_eq!(validate(2, "1.5mb"), Ok(()));
-        assert!(!o(0, "Contains", "  ").usable());
-        assert!(o(3, "Audio", "").usable());
-    }
-
-    #[test]
-    fn scans_content() {
-        crate::app::test_setup();
-        let root = crate::browser::content_dir();
-        if !root.is_dir() {
-            return;
-        }
-        let hits = scan(&[(root.clone(), true)], &[SearchOption::name_contains("hollow")], false);
-        assert!(hits.iter().any(|(p, _)| p.file_name().is_some_and(|n| n == "Hollow.geist")));
-        // Without sub folders only the top level is searched.
-        let top = scan(&[(root, false)], &[SearchOption::name_contains("hollow")], false);
-        assert!(top.is_empty());
-        let long = SearchOption { kind: 1, sub: "Greater than (sec)".into(), term: "1".into() };
-        let kicks = crate::browser::content_dir().join(dreist_formats::legacy::DEMO_FACTORY).join("Hits/Kicks");
-        if kicks.is_dir() {
-            let all = scan(&[(kicks.clone(), false)], &[SearchOption { kind: 3, sub: "Audio".into(), term: String::new() }], false);
-            let longer = scan(&[(kicks, false)], &[long], false);
-            assert!(longer.len() < all.len());
-        }
-    }
-}
-
 /// Height of the open pane ([re:172c53]: 0x7d).
 pub const PANE_HEIGHT: i32 = 125;
 const RECENT: usize = 10;
@@ -541,6 +491,56 @@ impl SearchPane {
                 Some(PaneAction::Handled)
             }
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn name_and_type_matching() {
+        crate::app::test_setup();
+        let p = Path::new("/x/Kick Hard.WAV");
+        let o = |k: usize, s: &str, t: &str| SearchOption { kind: k, sub: s.into(), term: t.into() };
+        assert!(o(0, "Contains", "hard").matches(p, false));
+        assert!(o(0, "Starts with", "KICK").matches(p, false));
+        assert!(o(0, "Ends with", ".wav").matches(p, false));
+        assert!(!o(0, "Is", "kick hard.wav").matches(p, false));
+        assert!(o(0, "Is not", "kick hard.wav").matches(p, false));
+        assert!(o(0, "Does not contain", "snare").matches(p, false));
+        assert!(o(3, "Audio", "").matches(p, false));
+        assert!(!o(3, "Folder", "").matches(p, false));
+        assert!(o(3, "Folder", "").matches(Path::new("/x/Kicks"), true));
+        assert!(o(3, "MIDI / Patterns", "").matches(Path::new("/x/a.mid"), false));
+        assert!(matches(&[o(0, "Contains", "kick"), o(0, "Contains", "snare")], p, false, false));
+        assert!(!matches(&[o(0, "Contains", "kick"), o(0, "Contains", "snare")], p, false, true));
+        assert!(!matches(&[], p, false, false));
+        assert_eq!(validate(1, "0"), Err(("The value entered must be greater than zero", "1.0")));
+        assert_eq!(validate(2, "1.5mb"), Ok(()));
+        assert!(!o(0, "Contains", "  ").usable());
+        assert!(o(3, "Audio", "").usable());
+    }
+
+    #[test]
+    fn scans_content() {
+        crate::app::test_setup();
+        let root = crate::browser::content_dir();
+        if !root.is_dir() {
+            return;
+        }
+        let hits = scan(&[(root.clone(), true)], &[SearchOption::name_contains("hollow")], false);
+        assert!(hits.iter().any(|(p, _)| p.file_name().is_some_and(|n| n == "Hollow.geist")));
+        // Without sub folders only the top level is searched.
+        let top = scan(&[(root, false)], &[SearchOption::name_contains("hollow")], false);
+        assert!(top.is_empty());
+        let long = SearchOption { kind: 1, sub: "Greater than (sec)".into(), term: "1".into() };
+        let kicks = crate::browser::content_dir().join(dreist_formats::legacy::DEMO_FACTORY).join("Hits/Kicks");
+        if kicks.is_dir() {
+            let all = scan(&[(kicks.clone(), false)], &[SearchOption { kind: 3, sub: "Audio".into(), term: String::new() }], false);
+            let longer = scan(&[(kicks, false)], &[long], false);
+            assert!(longer.len() < all.len());
         }
     }
 }
