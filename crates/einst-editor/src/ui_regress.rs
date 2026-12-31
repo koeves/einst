@@ -1242,6 +1242,9 @@ fn dialog_shade_follows_the_window_size() {
                 d.frame();
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
+            // The slide's end, however long the frames took.
+            d.s.ed.animate();
+            d.frame();
         };
         // Points near the right and bottom edges, outside any dialog.
         let corners = |d: &mut Driver<Hosted>| {
