@@ -544,6 +544,14 @@ impl Editor {
             self.app.invalidate_rect(r);
         }
         self.animate_drop_highlights();
+        // Device scans that came in (or turned slow) repaint their panel.
+        if self.devices.poll() {
+            self.sync();
+            if let Some(o) = self.devices.shown_overlay() {
+                let r = self.app.abs_rect(&o);
+                self.app.invalidate_rect(r);
+            }
+        }
         if self.animate_drag_dwell() {
             self.app.dirty = true;
         }

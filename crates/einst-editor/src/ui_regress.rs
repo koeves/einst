@@ -1172,3 +1172,53 @@ fn browser_keys_walk_the_file_list() {
     d.assert_clean();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Same as koeves/dreist#316: the MIDI settings panel opens over a port
+/// scan that doesn't return (each frame checked): the window keeps
+/// drawing, the table says it is scanning and then that the ports don't
+/// answer, and the ports fill in once the scan comes back.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn device_settings_open_over_a_stuck_scan() {
+    use crate::devices::{AudioSetup, DeviceHost, MidiSetup};
+    struct Stuck(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+    impl DeviceHost for Stuck {
+        fn audio(&self, _: &str, _: &str) -> AudioSetup {
+            AudioSetup { outputs: vec!["Out".into()], default_output: "Out".into(), rates: vec![48000], default_rate: 48000, out_channels: 2, ..Default::default() }
+        }
+        fn midi(&self) -> MidiSetup {
+            let _ = self.0.lock().unwrap().recv();
+            MidiSetup { inputs: vec!["Keys".into()], outputs: vec!["Synth".into()] }
+        }
+        fn restart(&self, _: &dreist_formats::Node, _: Option<&std::path::Path>) {}
+    }
+    let Some(mut d) = driver(1.0) else { return };
+    if !d.s.ed.devices.available(crate::devices::Panel::Midi) {
+        return;
+    }
+    let (go, rx) = std::sync::mpsc::channel();
+    d.s.ed.devices.host = Some(std::sync::Arc::new(Stuck(rx.into())));
+    let frames = |d: &mut Driver<Hosted>, ms: u64| {
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_millis(ms) {
+            d.s.ed.animate();
+            d.frame();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    d.step("open MIDI settings");
+    let t = std::time::Instant::now();
+    d.s.ed.menu_command(crate::editor::shortcuts::MENU_MIDI);
+    assert!(t.elapsed() < std::time::Duration::from_millis(200), "the panel opens at once");
+    frames(&mut d, 800);
+    assert!(d.s.ed.devices.scanning(), "the port scan still runs");
+    assert!(d.s.ed.devices.midi_ports().inputs.is_empty());
+    d.step("wait past the slow note");
+    frames(&mut d, 3000);
+    d.step("let the scan finish");
+    go.send(()).unwrap();
+    frames(&mut d, 400);
+    assert!(!d.s.ed.devices.scanning());
+    assert_eq!(d.s.ed.devices.midi_ports().inputs, ["Keys"], "the ports fill in");
+    d.assert_clean();
+}

@@ -27,6 +27,10 @@
 //! current document). The channel table shows the pair in use. "Sync to
 //! MIDI clock" ([re:2f20d2]) makes the standalone follow the chosen
 //! input's MIDI clock (einst-plugin `midiclock`).
+//!
+//! The device and port scans run on threads of their own: a device that
+//! doesn't answer leaves the panel working, with a note in its table
+//! (same as koeves/dreist#316).
 
 use dreist_gui::app::{App, MouseKind, UiEvent};
 use dreist_gui::paint::{Painter, RectF};
@@ -47,7 +51,7 @@ pub const NO_INPUT: &str = "None";
 pub use dreist_host::devices::{AudioSetup, MidiSetup};
 
 /// The standalone app's side ([re:0f7c8c]).
-pub trait DeviceHost: Send {
+pub trait DeviceHost: Send + Sync {
     /// Devices, and the rates / channels of `output` and `input` ("" =
     /// the default output, no input).
     fn audio(&self, output: &str, input: &str) -> AudioSetup;
@@ -108,6 +112,28 @@ const HEADER: f32 = 20.0;
 const LIST_STYLE: &str = "GlobalTableStyle";
 const CHECK_STYLE: &str = "ModalCheckButtonStyle";
 const CHECK_W: f32 = 50.0;
+/// How long a scan runs before the table says that part isn't answering.
+const SLOW_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A device or port scan running on its own thread.
+struct Scan<T> {
+    rx: std::sync::mpsc::Receiver<T>,
+    since: std::time::Instant,
+    /// The audio scan's (output, input).
+    args: (String, String),
+    /// Past `slow_after` (the note says so).
+    slow: bool,
+}
+
+impl<T: Send + 'static> Scan<T> {
+    fn start(args: (String, String), f: impl FnOnce() -> T + Send + 'static) -> Scan<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = std::thread::Builder::new().name("device-scan".into()).spawn(move || {
+            let _ = tx.send(f());
+        });
+        Scan { rx, since: std::time::Instant::now(), args, slow: false }
+    }
+}
 
 pub struct Devices {
     audio_overlay: Option<Vec<usize>>,
@@ -115,7 +141,7 @@ pub struct Devices {
     audio_slide: crate::modal::Slide,
     midi_slide: crate::modal::Slide,
     pub open: Option<Panel>,
-    pub host: Option<Box<dyn DeviceHost>>,
+    pub host: Option<std::sync::Arc<dyn DeviceHost>>,
     settings: Settings,
     /// Settings when the panel opened (a change restarts audio on Close).
     opened_with: Settings,
@@ -125,6 +151,11 @@ pub struct Devices {
     io_tab: usize,
     /// Close after a change: the editor asks the host to restart.
     pub restart_requested: bool,
+    audio_scan: Option<Scan<AudioSetup>>,
+    midi_scan: Option<Scan<MidiSetup>>,
+    /// Another output was picked: check the rate once its scan is in.
+    recheck_rate: bool,
+    slow_after: std::time::Duration,
 }
 
 impl Devices {
@@ -168,7 +199,30 @@ impl Devices {
             midi: MidiSetup::default(),
             io_tab: 0,
             restart_requested: false,
+            ..Devices::idle()
         })
+    }
+
+    /// No panels, no host, nothing scanned.
+    fn idle() -> Devices {
+        Devices {
+            audio_overlay: None,
+            midi_overlay: None,
+            audio_slide: Default::default(),
+            midi_slide: Default::default(),
+            open: None,
+            host: None,
+            settings: Settings::load(&Options::default()),
+            opened_with: Settings::load(&Options::default()),
+            audio: AudioSetup::default(),
+            midi: MidiSetup::default(),
+            io_tab: 0,
+            restart_requested: false,
+            audio_scan: None,
+            midi_scan: None,
+            recheck_rate: false,
+            slow_after: SLOW_AFTER,
+        }
     }
 
     /// Open a panel (the standalone's Audio / MIDI settings menu items).
@@ -184,12 +238,83 @@ impl Devices {
         self.refresh();
     }
 
-    /// Refresh: re-read the devices.
+    /// Refresh: re-read the devices, on threads of their own (a scan of
+    /// the same thing still running is left to finish).
     fn refresh(&mut self) {
-        let Some(h) = &self.host else { return };
-        let input = if self.settings.input == NO_INPUT { "" } else { &self.settings.input };
-        self.audio = h.audio(&self.settings.output, input);
-        self.midi = h.midi();
+        let Some(h) = self.host.clone() else { return };
+        let input = if self.settings.input == NO_INPUT { String::new() } else { self.settings.input.clone() };
+        let args = (self.settings.output.clone(), input);
+        if self.audio_scan.as_ref().is_none_or(|s| s.args != args) {
+            let h = h.clone();
+            let (o, i) = args.clone();
+            self.audio_scan = Some(Scan::start(args, move || h.audio(&o, &i)));
+        }
+        if self.midi_scan.is_none() {
+            self.midi_scan = Some(Scan::start(Default::default(), move || h.midi()));
+        }
+    }
+
+    /// The MIDI ports last scanned.
+    pub fn midi_ports(&self) -> &MidiSetup {
+        &self.midi
+    }
+
+    /// A scan is still running.
+    pub fn scanning(&self) -> bool {
+        self.audio_scan.is_some() || self.midi_scan.is_some()
+    }
+
+    /// Take finished scans (each frame); whether the panels need a repaint.
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(s) = &mut self.audio_scan {
+            if let Ok(a) = s.rx.try_recv() {
+                self.audio = a;
+                self.audio_scan = None;
+                if std::mem::take(&mut self.recheck_rate) && !self.audio.rates.contains(&self.settings.rate) {
+                    self.settings.rate = 0;
+                    self.changed();
+                }
+                changed = true;
+            } else if !s.slow && s.since.elapsed() >= self.slow_after {
+                s.slow = true;
+                changed = true;
+            }
+        }
+        if let Some(s) = &mut self.midi_scan {
+            if let Ok(m) = s.rx.try_recv() {
+                self.midi = m;
+                self.midi_scan = None;
+                changed = true;
+            } else if !s.slow && s.since.elapsed() >= self.slow_after {
+                s.slow = true;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// The note `table` shows under its rows while its scan runs.
+    fn status(&self, table: &str) -> Option<String> {
+        let (slow, what) = match table {
+            "IOTable" => (self.audio_scan.as_ref()?.slow, "audio devices"),
+            "InputTable" | "OutputTable" => (self.midi_scan.as_ref()?.slow, "MIDI ports"),
+            _ => return None,
+        };
+        Some(if slow { format!("The {what} are not answering") } else { format!("Scanning {what}...") })
+    }
+
+    /// The shown panel's overlay (repainted when a scan comes in).
+    pub fn shown_overlay(&self) -> Option<Vec<usize>> {
+        self.open.and_then(|p| self.overlay(p)).cloned()
+    }
+
+    /// Pick output `name`: its own rate unless it offers the chosen one
+    /// (checked when its scan is in).
+    fn set_output(&mut self, name: String) {
+        self.settings.output = name;
+        self.recheck_rate = true;
+        self.refresh();
     }
 
     /// Whether the skin set has panel `p`.
@@ -241,7 +366,7 @@ impl Devices {
                 ("SampleRate", if rate > 0 { rate.to_string() } else { String::new() }),
                 ("BufferSize", s.buffer.to_string()),
                 ("InDevice", if s.input.is_empty() { NO_INPUT.to_string() } else { s.input.clone() }),
-                ("OutDevice", out),
+                ("OutDevice", if out.is_empty() && self.audio_scan.is_some() { "Scanning...".to_string() } else { out }),
             ] {
                 if let Some(c) = o.find_mut(name) {
                     c.text = text;
@@ -348,14 +473,8 @@ impl Devices {
                     "SampleRate" => self.settings.rate = item.parse().unwrap_or(0),
                     "BufferSize" => self.settings.buffer = item.parse().unwrap_or(DEFAULT_BUFFER),
                     "InDevice" => self.settings.input = if item == NO_INPUT { String::new() } else { item },
-                    "OutDevice" => {
-                        self.settings.output = item;
-                        // Another device: its own rate unless it offers the chosen one.
-                        self.refresh();
-                        if !self.audio.rates.contains(&self.settings.rate) {
-                            self.settings.rate = 0;
-                        }
-                    }
+                    // Another device: its own rate unless it offers the chosen one.
+                    "OutDevice" => self.set_output(item),
                     _ => return true,
                 }
                 self.refresh();
@@ -421,7 +540,8 @@ impl Devices {
                 p.fill_rect(RectF::new(r.x + 4.0, r.y + 4.0, 8.0, 8.0), tick.with_alpha(tick.f_alpha() * a));
             }
         };
-        for (k, (on, clock, desc)) in self.rows(table).iter().enumerate() {
+        let rows = self.rows(table);
+        for (k, (on, clock, desc)) in rows.iter().enumerate() {
             let y = HEADER + k as f32 * ROW;
             if y > h {
                 break;
@@ -433,6 +553,13 @@ impl Devices {
             }
             let (_, x, cw) = cols[cols.len() - 1];
             p.text(RectF::new(x + 4.0, y, cw - 8.0, ROW), desc, text, &font, HAlign::Left, VAlign::Center);
+        }
+        // The scan's note under the rows (no check box).
+        if let Some(note) = self.status(table) {
+            let y = HEADER + rows.len() as f32 * ROW;
+            if y < h {
+                p.text(RectF::new(CHECK_W + 4.0, y, w - CHECK_W - 8.0, ROW), &note, text, &font, HAlign::Left, VAlign::Center);
+            }
         }
         p.stroke_rect(RectF::new(0.5, 0.5, w - 1.0, h - 1.0), border, 1.0);
         true
@@ -464,16 +591,18 @@ mod tests {
             audio_slide: Default::default(),
             midi_slide: Default::default(),
             open: None,
-            host: Some(Box::new(Fake)),
+            host: Some(std::sync::Arc::new(Fake)),
             settings: Settings::load(&Options::default()),
             opened_with: Settings::load(&Options::default()),
             audio: Default::default(),
             midi: Default::default(),
             io_tab: 1,
             restart_requested: false,
+            ..Devices::idle()
         };
         d.open = Some(Panel::Audio);
         d.refresh();
+        settle(&mut d);
         assert_eq!(d.output_name(), "A");
         assert_eq!(d.rate(), 44100);
         assert_eq!(d.rows("IOTable").iter().map(|r| r.2.as_str()).collect::<Vec<_>>(), ["Output 1 / 2", "Output 3 / 4", "All outputs"]);
@@ -483,5 +612,88 @@ mod tests {
         // A change asks for a restart on Close.
         d.close();
         assert!(d.restart_requested);
+    }
+
+    /// Poll until both scans are in (at most 5 s).
+    fn settle(d: &mut Devices) {
+        let t = std::time::Instant::now();
+        while d.scanning() && t.elapsed() < std::time::Duration::from_secs(5) {
+            d.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!d.scanning(), "the scans finished");
+    }
+
+    /// A host whose scans wait until the test lets them go (a device that
+    /// doesn't answer, koeves/dreist#316).
+    struct Stuck {
+        audio: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        midi: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+    impl DeviceHost for Stuck {
+        fn audio(&self, o: &str, i: &str) -> AudioSetup {
+            let _ = self.audio.lock().unwrap().recv();
+            Fake.audio(o, i)
+        }
+        fn midi(&self) -> MidiSetup {
+            let _ = self.midi.lock().unwrap().recv();
+            Fake.midi()
+        }
+        fn restart(&self, _: &dreist_formats::Node, _: Option<&std::path::Path>) {}
+    }
+
+    /// A device scan that doesn't return leaves the panel working: the
+    /// refresh returns at once, the table says it is scanning, then which
+    /// part doesn't answer, and fills in when the scan comes back.
+    #[test]
+    fn a_stuck_device_scan_does_not_block() {
+        crate::app::test_setup();
+        let (go_audio, audio) = std::sync::mpsc::channel();
+        let (go_midi, midi) = std::sync::mpsc::channel();
+        let mut d = Devices { host: Some(std::sync::Arc::new(Stuck { audio: audio.into(), midi: midi.into() })), slow_after: std::time::Duration::from_millis(50), ..Devices::idle() };
+        d.open = Some(Panel::Midi);
+        let t = std::time::Instant::now();
+        d.refresh();
+        assert!(t.elapsed() < std::time::Duration::from_millis(200), "the refresh returns at once");
+        assert!(d.scanning());
+        assert_eq!(d.status("InputTable").as_deref(), Some("Scanning MIDI ports..."));
+        assert_eq!(d.status("IOTable").as_deref(), Some("Scanning audio devices..."));
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        assert!(d.poll(), "the note changes: repaint");
+        assert_eq!(d.status("InputTable").as_deref(), Some("The MIDI ports are not answering"));
+        assert_eq!(d.status("IOTable").as_deref(), Some("The audio devices are not answering"));
+        // A Refresh while stuck starts no second scan of the same thing.
+        d.refresh();
+        assert_eq!(d.status("InputTable").as_deref(), Some("The MIDI ports are not answering"));
+        go_midi.send(()).unwrap();
+        let t = std::time::Instant::now();
+        while d.midi.inputs.is_empty() && t.elapsed() < std::time::Duration::from_secs(5) {
+            d.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(d.rows("InputTable").len(), 2, "the MIDI ports fill in");
+        assert_eq!(d.status("InputTable"), None);
+        assert_eq!(d.status("IOTable").as_deref(), Some("The audio devices are not answering"), "audio still waits");
+        go_audio.send(()).unwrap();
+        settle(&mut d);
+        assert_eq!(d.output_name(), "A");
+        assert_eq!(d.status("IOTable"), None);
+    }
+
+    /// Picking another output keeps the chosen rate only when the new
+    /// device offers it, once its scan is in.
+    #[test]
+    fn another_output_checks_the_rate_when_its_scan_is_in() {
+        crate::app::test_setup();
+        let mut d = Devices { host: Some(std::sync::Arc::new(Fake)), ..Devices::idle() };
+        d.open = Some(Panel::Audio);
+        d.refresh();
+        settle(&mut d);
+        d.settings.rate = 44100;
+        d.set_output("B".into());
+        settle(&mut d);
+        assert_eq!(d.settings.output, "B");
+        assert_eq!(d.settings.rate, 0, "B offers no 44100");
+        assert_eq!(d.rate(), 48000);
     }
 }
