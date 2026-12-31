@@ -1172,3 +1172,118 @@ fn browser_keys_walk_the_file_list() {
     d.assert_clean();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Same as koeves/dreist#316: the MIDI settings panel opens over a port
+/// scan that doesn't return (each frame checked): the window keeps
+/// drawing, the table says it is scanning and then that the ports don't
+/// answer, and the ports fill in once the scan comes back.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn device_settings_open_over_a_stuck_scan() {
+    use crate::devices::{AudioSetup, DeviceHost, MidiSetup};
+    struct Stuck(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+    impl DeviceHost for Stuck {
+        fn audio(&self, _: &str, _: &str) -> AudioSetup {
+            AudioSetup { outputs: vec!["Out".into()], default_output: "Out".into(), rates: vec![48000], default_rate: 48000, out_channels: 2, ..Default::default() }
+        }
+        fn midi(&self) -> MidiSetup {
+            let _ = self.0.lock().unwrap().recv();
+            MidiSetup { inputs: vec!["Keys".into()], outputs: vec!["Synth".into()] }
+        }
+        fn restart(&self, _: &dreist_formats::Node, _: Option<&std::path::Path>) {}
+    }
+    let Some(mut d) = driver(1.0) else { return };
+    if !d.s.ed.devices.available(crate::devices::Panel::Midi) {
+        return;
+    }
+    let (go, rx) = std::sync::mpsc::channel();
+    d.s.ed.devices.host = Some(std::sync::Arc::new(Stuck(rx.into())));
+    let frames = |d: &mut Driver<Hosted>, ms: u64| {
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_millis(ms) {
+            d.s.ed.animate();
+            d.frame();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    d.step("open MIDI settings");
+    let t = std::time::Instant::now();
+    d.s.ed.menu_command(crate::editor::shortcuts::MENU_MIDI);
+    assert!(t.elapsed() < std::time::Duration::from_millis(200), "the panel opens at once");
+    frames(&mut d, 800);
+    assert!(d.s.ed.devices.scanning(), "the port scan still runs");
+    assert!(d.s.ed.devices.midi_ports().inputs.is_empty());
+    d.step("wait past the slow note");
+    frames(&mut d, 3000);
+    d.step("let the scan finish");
+    go.send(()).unwrap();
+    frames(&mut d, 400);
+    assert!(!d.s.ed.devices.scanning());
+    assert_eq!(d.s.ed.devices.midi_ports().inputs, ["Keys"], "the ports fill in");
+    d.assert_clean();
+}
+
+/// Dialogs over a resized window (each frame checked): the shade covers
+/// the whole window and the dialog stays centred, at a bigger and a smaller
+/// size and when the window resizes while the dialog is open.
+#[test]
+#[ignore = "UI regression suite: cargo test --lib ui_regress -- --ignored"]
+fn dialog_shade_follows_the_window_size() {
+    for which in ["preferences", "about", "audio", "midi"] {
+        let Some(mut d) = driver(1.0) else { return };
+        if matches!(which, "audio" | "midi") && !d.s.ed.devices.available(if which == "audio" { crate::devices::Panel::Audio } else { crate::devices::Panel::Midi }) {
+            continue;
+        }
+        d.resize(1800, 1100);
+        let slide = |d: &mut Driver<Hosted>| {
+            let t = std::time::Instant::now();
+            while t.elapsed() < std::time::Duration::from_millis(600) {
+                d.s.ed.animate();
+                d.frame();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            // The slide's end, however long the frames took.
+            d.s.ed.animate();
+            d.frame();
+        };
+        // Points near the right and bottom edges, outside any dialog.
+        let corners = |d: &mut Driver<Hosted>| {
+            let (w, h) = d.app().size();
+            [(w - 6, h - 6), (w - 6, h / 2), (w / 2, h - 6), (6, h - 6)]
+        };
+        let lum = |d: &mut Driver<Hosted>, (x, y): (i32, i32)| {
+            let p = d.s.ed.render_frame(1.0).pixel(x as u32, y as u32).unwrap();
+            p.red() as u32 + p.green() as u32 + p.blue() as u32
+        };
+        let check = |d: &mut Driver<Hosted>, what: &str, bare: &[u32]| {
+            let o = d.s.ed.app.root.children.iter().position(|c| c.overload == "ModalOverlay" && c.visible).map(|i| vec![i]).expect("a shown dialog");
+            let (root, shade) = (d.app().root.rect, d.app().abs_rect(&o));
+            assert_eq!((shade.w, shade.h), (root.w, root.h), "{which} {what}: the shade covers the window");
+            let panel = d.app().abs_rect(&[o.clone(), vec![0]].concat());
+            assert!((panel.x + panel.w / 2 - root.w / 2).abs() <= 1, "{which} {what}: the dialog is centred: {panel:?} in {root:?}");
+            for (k, pt) in corners(d).into_iter().enumerate() {
+                let l = lum(d, pt);
+                if let Some(b) = bare.get(k) {
+                    assert!(l < *b, "{which} {what}: {pt:?} is shaded ({l} vs {b})");
+                }
+            }
+        };
+        let pts = corners(&mut d);
+        let bare: Vec<u32> = pts.iter().map(|p| lum(&mut d, *p)).collect();
+        d.step(format!("open {which}"));
+        match which {
+            "audio" => d.s.ed.menu_command(crate::editor::shortcuts::MENU_AUDIO),
+            "midi" => d.s.ed.menu_command(crate::editor::shortcuts::MENU_MIDI),
+            _ => d.s.ed.show_modal(which),
+        }
+        slide(&mut d);
+        check(&mut d, "at 1800x1100", &bare);
+        d.resize(2000, 1200);
+        slide(&mut d);
+        check(&mut d, "resized open to 2000x1200", &[]);
+        d.resize(1300, 800);
+        slide(&mut d);
+        check(&mut d, "resized open to 1300x800", &[]);
+        d.assert_clean();
+    }
+}

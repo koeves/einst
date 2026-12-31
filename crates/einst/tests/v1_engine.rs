@@ -136,5 +136,5 @@ fn graph_record_write_reaches_the_note_of_that_sub_block() {
     let want = ((40.0f32 / 127.0) * 127.0) as u32;
     assert!(out.iter().all(|n| n.pad == 5 && n.velocity == want), "{out:?}");
     // The pattern itself takes the values through the queued writes.
-    assert!(st.graph_writes.iter().any(|w| *w == (5, 0, lane::VELOCITY, 40.0 / 127.0)));
+    assert!(st.graph_writes.contains(&(5, 0, lane::VELOCITY, 40.0 / 127.0)));
 }
