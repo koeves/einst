@@ -363,7 +363,7 @@ impl Editor for DreistEditor {
                 g.menu_bar = cfg!(feature = "standalone");
                 #[cfg(feature = "standalone")]
                 {
-                    g.devices.host = Some(Box::new(crate::standalone::Host));
+                    g.devices.host = Some(std::sync::Arc::new(crate::standalone::Host));
                     dreist_gui::window::take_keyboard_focus(true);
                     let (app_items, menus) = g.menu_bar_items();
                     dreist_gui::menubar::install(einst_editor::product(), &app_items, &menus);

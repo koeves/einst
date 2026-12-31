@@ -4213,6 +4213,16 @@ fn panel_ctrl(ed: &Editor, overlay: &[usize], name: &str) -> Vec<usize> {
     [overlay.to_vec(), ed.app.ctrl(overlay).unwrap().path_of(name).unwrap_or_else(|| panic!("no {name}"))].concat()
 }
 
+/// Frames until the device scans are in (they run on threads of their own).
+fn scans_in(ed: &mut Editor) {
+    let t = std::time::Instant::now();
+    while ed.devices.scanning() && t.elapsed() < std::time::Duration::from_secs(5) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        ed.animate();
+    }
+    assert!(!ed.devices.scanning(), "the device scans came in");
+}
+
 fn click_named(ed: &mut Editor, path: &[usize], on: bool) {
     let name = ed.app.ctrl(path).unwrap().name.clone();
     ed.handle(&UiEvent::Clicked { path: path.to_vec(), name, id: 0, on });
@@ -4228,8 +4238,9 @@ fn audio_settings_dialog_opens_and_works() {
     let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
     assert!(ed.devices.available(devices::Panel::Audio), "the v1 set has the audio dialog");
     let restarts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    ed.devices.host = Some(Box::new(FakeDevices(restarts.clone())));
+    ed.devices.host = Some(std::sync::Arc::new(FakeDevices(restarts.clone())));
     ed.menu_command(crate::editor::shortcuts::MENU_AUDIO);
+    scans_in(&mut ed);
     assert_eq!(ed.devices.open, Some(devices::Panel::Audio));
     let o = ed.devices.overlay_path(devices::Panel::Audio).unwrap();
     assert!(ed.app.ctrl(&o).unwrap().visible);
@@ -4245,6 +4256,7 @@ fn audio_settings_dialog_opens_and_works() {
     assert_eq!(ed.app.menu.as_ref().map(|m| m.items.clone()).unwrap_or_default(), ["A", "B"]);
     ed.app.menu = None;
     ed.handle(&UiEvent::MenuSelected { anchor: out_dev.clone(), name: "OutDevice".into(), index: 1 });
+    scans_in(&mut ed);
     ed.sync();
     assert_eq!(ed.app.ctrl(&out_dev).unwrap().text, "B");
     assert_eq!(ed.app.ctrl(&panel_ctrl(&ed, &o, "SampleRate")).unwrap().text, "48000");
@@ -4291,8 +4303,9 @@ fn midi_settings_dialog_opens_and_works() {
     let Ok(mut ed) = Editor::new(dreist_gui::skin::default_theme(), Model::new(project::new_document())) else { return };
     assert!(ed.devices.available(devices::Panel::Midi));
     let restarts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    ed.devices.host = Some(Box::new(FakeDevices(restarts.clone())));
+    ed.devices.host = Some(std::sync::Arc::new(FakeDevices(restarts.clone())));
     ed.menu_command(crate::editor::shortcuts::MENU_MIDI);
+    scans_in(&mut ed);
     assert_eq!(ed.devices.open, Some(devices::Panel::Midi));
     let o = ed.devices.overlay_path(devices::Panel::Midi).unwrap();
     let inputs = panel_ctrl(&ed, &o, "InputTable");
